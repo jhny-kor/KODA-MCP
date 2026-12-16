@@ -54,7 +54,7 @@ python3 -m compileall -q src
 
 운영 이미지는 `mcp==2.0.0`, Python 3.12 Linux amd64 wheelhouse로 오프라인 빌드합니다. 설정 파일에는 raw token이 아니라 SHA-256 digest만 넣고, 설정 파일은 실행 UID가 소유한 mode `0400` regular file이어야 합니다.
 
-운영 설정은 설치기로 준비합니다. MCP 엔드포인트는 같은 호스트의 직접 연결이면 `http://koda-mcp:8766/mcp`, HTTPS 프록시 경유이면 `https://<KODA_FQDN>/mcp`입니다. Open WebUI용 전용 원본 토큰을 사용하며 TLS 검증을 끄거나 query token을 사용하지 않습니다. `/healthz`는 컨테이너 내부 확인용이고 Nginx에서 외부로 공개하지 않습니다.
+운영 설정은 설치기로 준비합니다. MCP 엔드포인트는 같은 호스트의 직접 연결이면 `http://koda-mcp:8766/mcp`, 개발자 PC 등 HTTPS 프록시 경유이면 `https://<KODA_FQDN>/mcp`입니다. 프록시가 Host를 `koda-mcp:8766`으로 고정해 전달하므로 두 경로를 동시에 쓸 수 있습니다([운영 문서 3.2·3.3](deploy/README-airgap.ko.md)). 클라이언트별 전용 원본 토큰을 사용하며 TLS 검증을 끄거나 query token을 사용하지 않습니다. `/healthz`는 컨테이너 내부 확인용이고 Nginx에서 외부로 공개하지 않습니다.
 
 응답의 `completed/partial`은 안전·준수 판정이 아니며, finding이 없을 때도 제공된 파일에서 발견사항이 관찰되지 않았다는 의미만 가집니다. 실패·busy·timeout은 작업을 차단하지 않는 `not_evaluated` 상태입니다.
 

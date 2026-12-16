@@ -109,15 +109,71 @@ networks:
 
 설치기는 Compose 라벨의 원본 `--env-file` 경로도 보존하고 실행기에 포함합니다. 파일은 원래 위치에서 읽으며 번들·진단 결과에 복사하지 않습니다. 최초 배포 때 셸 환경변수로만 넘긴 값은 라벨에서 복원할 수 없습니다. 그런 배포는 해당 값을 원본 Compose의 관리되는 환경설정 파일로 옮긴 뒤 재생성 절차를 적용해야 합니다. 원본 파일·보간값을 확인할 수 없으면 자동 재생성 완료로 취급하지 않습니다.
 
-### 3.2 선택: HTTPS 프록시
+### 3.2 선택: HTTPS 프록시 (개발자 PC·다른 호스트)
 
-다른 호스트/HTTPS 경로가 필요할 때만 `deploy/nginx-mcp.conf.example`을 실제 FQDN·내부 CA 인증서에 맞춰 적용합니다. URL `https://koda-mcp.internal.example/mcp`를 쓰면 `public_host`도 `koda-mcp.internal.example`이어야 합니다. 같은 호스트 직접 연결에는 Nginx·TLS 설정이 필요 없습니다.
+개발자 PC·다른 호스트에서 호출하려면 `deploy/nginx-mcp.conf.example`을 실제 FQDN·내부 CA 인증서에 맞춰 적용합니다. PC는 `https://<KODA_FQDN>/mcp`, Open WebUI는 기존 `http://koda-mcp:8766/mcp`를 그대로 사용합니다. Nginx가 외부 Host를 FQDN으로 고정 검사(불일치 421)한 뒤 KODA로는 `Host: koda-mcp:8766`을 보내므로 `public_host`는 `koda-mcp:8766`을 유지합니다. FQDN만 쓰도록 `public_host`를 바꾸면 Open WebUI 직접 연결이 421로 실패합니다. 같은 호스트 직접 연결만 쓰면 Nginx·TLS 설정이 필요 없습니다.
 
-호스트 Nginx는 실제 `127.0.0.1:8766` 포트 게시가 성공했는지 확인해야 합니다. Compose에 ports가 있거나 `ss`에 보이지 않는다는 사실만으로 성공/실패를 판정하지 않습니다. 내부 네트워크 구성에서는 호스트 포트가 실제로 공개되지 않을 수 있습니다. 이 경우 컨테이너 프록시를 공유 내부 네트워크에 붙여 `http://koda-mcp:8766/mcp`로 전달하는 경로를 사용합니다. 일반 bridge 추가로 KODA 외부 통신 경로를 열지 않습니다.
+예시는 Nginx를 **컨테이너로 실행**하고 KODA 내부 네트워크(설치기가 확인한 실제 이름)와 443을 게시하는 기존 네트워크에 함께 붙이는 구성입니다. KODA 컨테이너에는 일반 bridge를 추가하지 않으므로 KODA의 외부 통신 차단은 유지됩니다. `proxy_pass`의 `koda-mcp`는 Nginx 기동 시 한 번 해석되므로 KODA를 먼저 기동합니다. KODA 재생성 후 IP가 바뀌면 Nginx를 reload합니다.
+
+```yaml
+services:
+  koda-mcp-proxy:
+    image: <조직 승인 Nginx 이미지>
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx-mcp.conf:/etc/nginx/conf.d/koda-mcp.conf:ro
+      - ./tls:/etc/nginx/tls:ro
+    networks:
+      - edge
+      - koda_mcp
+networks:
+  edge: {}
+  koda_mcp:
+    external: true
+    name: <설치기가 확인한 실제 KODA 내부 네트워크명>
+```
+
+호스트 Nginx를 쓰려면 실제 `127.0.0.1:8766` 포트 게시가 성공했는지 확인한 뒤 `proxy_pass`를 `http://127.0.0.1:8766/mcp`로 바꿉니다. Compose에 ports가 있거나 `ss`에 보이지 않는다는 사실만으로 성공/실패를 판정하지 않습니다. 내부 네트워크 구성에서는 호스트 포트가 실제로 공개되지 않을 수 있습니다.
 
 Nginx에서 `/mcp`만 전달하고 `/healthz`와 다른 경로는 404로 유지합니다. 설정 검사 `nginx -t` 후 운영 절차에 따라 반영합니다. 예시 `proxy_read_timeout`은 150초입니다. Nginx 컨테이너의 `127.0.0.1`은 Nginx 자신입니다.
 
-Open WebUI 컨테이너에 실제 내부 CA 파일을 읽기 전용으로 마운트하고 사용하는 Open WebUI 버전의 `AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL` 또는 `AIOHTTP_CLIENT_SSL_CERT_FILE`을 설정합니다. 예시 경로가 아닌 실제 컨테이너 내부 경로를 사용합니다. 올바른 CA·hostname은 성공하고 잘못된 CA·hostname은 실패하는지 확인합니다. TLS 검증이나 전역 SSRF 보호를 끄지 않습니다. [공식 SSL 환경변수](https://docs.openwebui.com/reference/env-configuration/)
+Open WebUI도 HTTPS URL로 등록하는 경우에만 컨테이너에 실제 내부 CA 파일을 읽기 전용으로 마운트하고 사용하는 Open WebUI 버전의 `AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL` 또는 `AIOHTTP_CLIENT_SSL_CERT_FILE`을 설정합니다. 예시 경로가 아닌 실제 컨테이너 내부 경로를 사용합니다. 올바른 CA·hostname은 성공하고 잘못된 CA·hostname은 실패하는지 확인합니다. TLS 검증이나 전역 SSRF 보호를 끄지 않습니다. [공식 SSL 환경변수](https://docs.openwebui.com/reference/env-configuration/)
+
+### 3.3 PC 클라이언트 토큰
+
+PC 클라이언트는 Open WebUI 토큰을 공유하지 않고 사용자·용도별 토큰을 따로 받습니다. 토큰 ID가 감사 로그에 남고 개별 폐기(`enabled: false`)가 가능합니다.
+
+1. 운영 서버에서 원본 토큰과 digest를 만듭니다. 원본 토큰은 사용자에게 승인된 secret 전달 경로로만 넘깁니다.
+
+   ```bash
+   umask 077; python3 -c 'import secrets;print(secrets.token_urlsafe(48))' > pc-token
+   printf %s "$(cat pc-token)" | sha256sum
+   ```
+
+2. 운영 `config/koda_mcp.json`의 `tokens`에 항목을 추가합니다. ID에는 공백을 넣지 않고 ID·digest는 중복되지 않아야 합니다. 파일은 UID `10001:10001`, mode `0400`을 유지합니다.
+
+   ```json
+   {"id": "pc-user01", "token_sha256": "<위 sha256 64자리>", "enabled": true}
+   ```
+
+3. 설정은 기동 시 한 번 읽으므로 KODA 컨테이너를 재시작합니다. 기존 Open WebUI 연결이 계속 동작하는지 함께 확인합니다.
+
+PC에는 내부 CA를 신뢰 저장소에 등록하고 MCP 클라이언트에 URL과 헤더를 설정합니다. TLS 검증을 끄거나 query token을 쓰지 않습니다.
+
+```json
+{
+  "mcpServers": {
+    "koda": {
+      "type": "http",
+      "url": "https://<KODA_FQDN>/mcp",
+      "headers": {"Authorization": "Bearer <PC 원본 토큰>"}
+    }
+  }
+}
+```
+
+CLI·IDE MCP 클라이언트는 Origin을 보내지 않으므로 `allowed_origins` 변경이 필요 없습니다. 브라우저에서 실행되는 클라이언트는 Origin을 보내며, 그 Origin이 `allowed_origins`의 정확한 HTTPS Origin이 아니면 403입니다.
 
 ## 4. Open WebUI 연결
 

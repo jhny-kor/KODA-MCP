@@ -1,5 +1,9 @@
 log_format koda_mcp '$time_iso8601 $status $request_method $uri $request_length $body_bytes_sent';
 
+# HTTPS entry for PCs and other hosts. Open WebUI keeps http://koda-mcp:8766/mcp.
+# Run this Nginx as a container attached to the KODA internal network (so
+# koda-mcp resolves) plus the network that publishes 443. KODA itself stays
+# internal-only.
 server {
     listen 443 ssl http2;
     server_name koda-mcp.internal.example;
@@ -10,15 +14,22 @@ server {
 
     access_log /var/log/nginx/koda-mcp.access.log koda_mcp;
 
+    # Host is pinned here because the upstream Host is rewritten below.
+    if ($host != "koda-mcp.internal.example") {
+        return 421;
+    }
+
     location = /mcp {
         client_max_body_size 8m;
-        proxy_pass http://127.0.0.1:8766/mcp;
+        # Host Nginx only if 127.0.0.1:8766 is really published: http://127.0.0.1:8766/mcp
+        proxy_pass http://koda-mcp:8766/mcp;
         proxy_http_version 1.1;
         proxy_request_buffering off;
         proxy_buffering off;
         # Before/after comparison runs two 60s scans, plus worker cleanup.
         proxy_read_timeout 150s;
-        proxy_set_header Host $host;
+        # Must equal KODA public_host, so Open WebUI and HTTPS clients share one config.
+        proxy_set_header Host koda-mcp:8766;
         proxy_set_header Authorization $http_authorization;
     }
 
