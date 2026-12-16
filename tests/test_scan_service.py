@@ -70,7 +70,8 @@ class ScanServiceTests(unittest.TestCase):
         self.assertGreaterEqual(len(result.findings), 1)
         self.assertTrue(all(set(item.model_dump()) == {
             "rule_id", "severity", "verification_status", "title", "path", "line", "recommendation",
-            "start_line", "end_line", "redacted_snippet", "reason", "criteria", "criteria_truncated"
+            "start_line", "end_line", "redacted_snippet", "reason", "criteria", "criteria_truncated",
+            "evidence_status", "evidence_trace",
         } for item in result.findings))
         secret_finding = next(item for item in result.findings if item.rule_id == "secret.generic-assignment")
         self.assertEqual((secret_finding.start_line, secret_finding.end_line), (1, 1))
@@ -477,7 +478,7 @@ class ScanServiceTests(unittest.TestCase):
         rendered = json.dumps(payload)
         self.assertEqual(len(payload["findings"]), 200)
         self.assertTrue(payload["findings_truncated"])
-        self.assertNotIn("evidence", rendered)
+        self.assertNotIn('"evidence":', rendered)
         self.assertNotIn("untrusted-evidence-must-not-be-used", rendered)
         self.assertEqual(
             payload["findings"],
@@ -485,7 +486,8 @@ class ScanServiceTests(unittest.TestCase):
         )
         self.assertTrue(all(set(item) == {
             "rule_id", "severity", "verification_status", "title", "path", "line", "recommendation",
-            "start_line", "end_line", "redacted_snippet", "reason", "criteria", "criteria_truncated"
+            "start_line", "end_line", "redacted_snippet", "reason", "criteria", "criteria_truncated",
+            "evidence_status", "evidence_trace",
         } for item in payload["findings"]))
         self.assertTrue(all(item["redacted_snippet"] == f"source-line-{item['line']}" for item in payload["findings"]))
         self.assertTrue(all(item["criteria"][0]["criterion_id"] == "I-01" for item in payload["findings"]))

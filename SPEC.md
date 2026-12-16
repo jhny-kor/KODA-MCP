@@ -1,72 +1,57 @@
-# KODA MCP Security Reference Contract
+# KODA MCP Security Reference Contract (0.3.0)
 
-## Problem
+## Purpose and surface
 
-Open WebUI users can invoke KODA MCP scans, but each result must show both the exact mapped security criterion and the redacted source line that triggered the finding so the model can explain what was detected, where, and why.
+Developers and security reviewers use five bearer-authenticated Streamable HTTP MCP tools from Open WebUI. The server scans only the complete text files supplied by the caller. Explicit reference files provide context without being independently scanned. An optional MCP App shows the same structured results inside a supporting host; text results stay available to all hosts. No repository access, Git diff ingestion, stored scan history or additional runtime service is required.
 
-## Users and Surface
+## Tools and inputs
 
-- Users: developers and security reviewers using KODA MCP from Open WebUI.
-- Surface: the existing Streamable HTTP MCP server and its bearer-authenticated tools.
-- No custom UI is required.
+| Tool | Input | Output |
+| --- | --- | --- |
+| `koda_get_security_guidance` | `task_summary`, `language="ko"`, `standard` | Advisory rules, recommendations and standards mappings |
+| `koda_preflight` | Target and reference file paths, optional declared byte sizes, `standard` | Checks submission metadata before a scan, predicts scope exclusions, suggests relevant references, does not read or scan files |
+| `koda_scan_changed_files` | `files[]`, optional `context_files[]`, `standard`, `detail=full\|summary` | Detailed partial scan or compact summary with status and next action |
+| `koda_compare_changed_files` | `before_files[]`, `after_files[]`, optional snapshot context files, path mappings, queue/total timeouts, `standard`, `detail=full\|summary` | Fresh before/after scans and comparison, or compact summary |
+| `koda_generate_security_report` | Comparison inputs, `format=markdown\|html`, `detail=full\|summary\|report` | Fresh comparison and rendered report, or summary without rendering |
 
-## Required Behavior
+Each file is `{path, content}` with a safe relative path and complete UTF-8 text. Each snapshot has at least one scan target and at most 20 total target/reference files, with at most 512 KiB per file. A single scan has at most 5 MiB content; comparison/report share 5 MiB across both snapshots and their reference files. Duplicate target/reference paths within a snapshot are rejected. Explicit one-to-one `path_mappings` contain `before_path` and `after_path` and must refer to supplied targets.
 
-1. Keep the existing guidance and changed-file scan tools.
-2. Attach bounded, machine-readable standards mappings to guidance items and scan findings.
-3. Use `sw-dev-security-49` as the default assessment standard unless the caller explicitly selects another supported external standard.
-4. Support `standard="all"` as an explicit opt-in that preserves every KODA core finding and attaches every supported standards mapping.
-5. Do not expose or use a KODA-local standard as an assessment basis.
-6. Use the copied KODA core checks without suppressing or rewriting their vulnerability findings.
-7. Prefer the audited mappings already maintained by the KODA scanner, including exact SW Development Security 49 item IDs/titles and related CWE/OWASP references.
-8. Tell the calling model to distinguish a rule match from a formal compliance decision.
-9. Include reference metadata that lets the model name the standard, category/control, mapping strength, and source URL without inventing details.
-10. Preserve existing redaction, input limits, bearer authentication, closed-network operation, and response-size limits.
-11. Return each detected location as a separate finding with its line range, secret-redacted snippet, reason, and recommendation.
-12. Tell the calling model to render every returned finding separately with problem code, criterion, reason, and corrected example; never reconstruct redacted values.
+Comparison defaults are `queue_timeout_seconds=2` (range 0–10) and `total_timeout_seconds=120` (positive, at most 120). At most four requests may wait. Both inputs are validated before scanning. The scans execute sequentially in one admission slot, each at most 60 seconds. The total budget includes input validation and queue time; process cleanup and report rendering may finish after that budget. A failed first scan or exhausted budget prevents the second scan. Single scans retain immediate busy behavior.
 
-## Success Criteria
+## Required behavior
 
-- A detected rule returns its internal rule ID plus at least one precise criterion mapping when one exists.
-- With no standard argument, guidance and scans use only rules mapped to `sw-dev-security-49`.
-- With an explicit supported standard, guidance and scans use only rules mapped to that standard and identify it in the response.
-- With `standard="all"`, scans preserve every KODA core finding and every available mapping; guidance returns every available mapping for its rules.
-- MCP redaction and transport limits do not change KODA rule matching or suppress a KODA finding.
-- Guidance returns the same mapping shape as scan findings.
-- Every returned line-level finding includes `start_line`, `end_line`, `redacted_snippet`, and `reason`.
-- Multiple detected lines remain separate findings and the model is instructed not to group or omit them.
-- Known secret values in snippets are replaced with `<redacted>` and never returned verbatim.
-- Unmapped rules are explicit rather than guessed.
-- Existing scans remain compatible and all tests pass.
-- The Linux amd64 air-gap archive is rebuilt and verified.
+1. Preserve KODA core finding detection without suppressing or rewriting matches. The MCP layer applies standard selection, mappings, masking and output limits.
+2. Default all tools to `sw-dev-security-49`; allow explicit supported external standards. `all` preserves every core finding and all available supported mappings. Do not expose a KODA-local assessment standard.
+3. Use audited mappings with exact control IDs, titles, mapping strength and source references. Mappings explain a rule match rather than certify compliance.
+4. Return each detected line separately with `start_line`, `end_line`, `redacted_snippet`, `reason`, recommendation and mapped criteria. Never reconstruct masked values. Known secret values become `<redacted>`.
+5. Preserve engine identity, file hashes and byte counts, execution status, coverage gaps, unevaluated scopes and truncation. Do not return complete source files.
+6. Compare using explicit file correspondence, rule IDs, redacted evidence and local context. Repeated ambiguous evidence remains `needs_review`.
+7. Classify changes as `new`, `persistent`, `moved`, `not_detected`, `needs_review` or `incomparable`. Missing files do not imply deletion or remediation. `not_detected` never proves a fix.
+8. Preserve useful comparison results for evaluated check scopes even when another scope is unsupported. Failed, timed-out, rejected, truncated or unevaluated results must not become fixed findings.
+9. `comparison_status=completed` means the partial static results were compared; `partial` preserves valid results plus exclusions, and `incomparable` requires explicit reasons.
+10. `detail=summary` intentionally omits findings and evidence, sets `details_omitted=true`, and preserves statuses, counts, standards, engines, hashes, limitations and performance. Omitted details do not mean zero findings.
+11. Report `full` includes detailed comparison and body; `report` includes compact comparison and body; `summary` omits all documents and skips rendering. Markdown retains the comparison report. HTML reuses the KODA Linux source report renderer to return linked `report.html` and `report-detail.html` bodies, with explicit MCP scope and comparison evidence. Escape all untrusted content and keep the artifacts offline. Report generation is bounded and oversized HTML is omitted with an explicit status.
+12. Generate reports by fresh inspection of supplied snapshots, without accepting caller-authored findings as authoritative. Return body strings instead of saving server-side reports or result IDs.
+13. Record phase/file/check timings and worker peak RSS when available. Keep raw source, file paths and tokens out of performance/audit logs.
+14. Preserve bearer authentication, exact Host/HTTPS Origin checks, request/output bounds, isolated ephemeral workers, cleanup and closed-network operation.
+15. Show verified, bounded evidence steps anchored to submitted paths. A matched location or a missing reference in the submitted snapshot does not establish a cross-function data-flow trace.
+16. MCP Apps uses a static, authenticated `ui://koda/results.html` resource with no remote assets or tool calls. A supporting host can render the existing findings and download the returned documents; preserve the normal MCP text and JSON results for other hosts. Distinguish local protocol/browser verification from rendering on the installed Open WebUI version.
 
-## UX Flows
+## Deployment and acceptance
 
-Pre-change guidance:
-1. The model sends the task summary and, only when requested, a standard ID or `all` to `koda_get_security_guidance`.
-2. The tool returns relevant rules with standards criteria and remediation guidance.
+The versioned Linux amd64 air-gap archive contains an already-built image, installer, read-only doctor, Compose, operational documentation, lock/wheel hashes, SBOM, licenses and internal checksums. Its adjacent SHA-256 file verifies the archive before extraction. No operational token, token digest, TLS private key or configuration is included.
 
-Changed-file review:
-1. The model sends only the complete changed text files and, only when requested, a standard ID or `all` to `koda_scan_changed_files`.
-2. The tool returns bounded findings with the same standards criteria.
-3. The tool returns every detected location separately with a redacted source snippet.
-4. The model renders one section per finding with problem code, exact mapped criterion, reason, remediation, corrected example, and coverage limits.
+The installer loads local images, checks an absolute configuration path owned by UID 10001 with mode 0400, starts the existing KODA Compose project, and verifies health, authenticated MCP, the five tools and the offline app resource. An optional Open WebUI persistence path adds a separate network override and recreates only its service after validating known Compose metadata. Unknown metadata produces a manual-pending result rather than a claim of durable connectivity. It preserves existing settings, model networks, volumes and user UIDs.
 
-These flows are conversational and require no custom view.
+Install only runtime configuration, Compose, doctor/helpers and release metadata. After deployment and connection checks succeed and the new release is activated, automatically remove unreferenced older KODA images, managed older releases and temporary recovery files. Preserve the current image/release and resources referenced by any running or stopped container. Never force image removal, run global prune or delete volumes. Keep the old deployment available until validation completes; failed validation must not trigger cleanup. Record deletion/protection/failure results in `cleanup-result.json`. Cleanup errors preserve the verified service. No successful-install backup or rollback retention is required; image virtual sizes must not be reported as measured reclaimed disk space.
 
-## Tools
+Fresh validation must cover contracts, comparison scopes/ambiguity, failed/truncated states, summaries, report escaping, queues/timeouts, contexts, path mappings, installer failures, archive checksums, Linux image architecture/UID, isolated network behavior and actual MCP calls. Health/auth/tool probes and Open WebUI UI/model invocation are separate acceptance claims. Target CA/FQDN, actual UI registration/permissions and model tool usage remain unverified until exercised in that environment.
 
-**Tool: `koda_get_security_guidance`**
-- Input: `{ task_summary, language, standard="sw-dev-security-49" }`
-- Output: advisory rules with recommendations and standards mappings
+## Non-goals
 
-**Tool: `koda_scan_changed_files`**
-- Input: `{ files[], standard="sw-dev-security-49" }`
-- Output: partial scan findings with one redacted source location per finding, standards mappings, engine metadata, and coverage gaps
-
-## Non-Goals
-
-- Formal certification or a claim that an application definitively violates an entire standard.
-- Runtime, dependency-resolution, DAST, or full-project analysis.
-- New external dependencies or network calls at runtime.
-- Returning complete source files or unredacted secrets in tool output.
+- Formal security certification or proof of complete remediation.
+- Full-project, runtime, DAST, CVE/dependency resolution or repository-wide Git analysis.
+- Runtime external API calls or a dependency update service.
+- Returning unredacted secrets or preserving original source/report history.
+- Installing Docker, Open WebUI or LLMs; writing Open WebUI management DB entries.
+- Global Docker daemon changes, volume deletion or entire-stack replacement.

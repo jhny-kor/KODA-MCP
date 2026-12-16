@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>KODA 보안 점검 결과</title>
+<style>
+:root { color-scheme: light dark; --surface:#fff; --panel:#f4f7fb; --ink:#18283b; --muted:#44566c; --line:#d9e2ee; --accent:#1754a7; --warn:#854010; --warn-bg:#fff4e4; --focus:#2676d8; font:15px/1.55 system-ui,sans-serif; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --surface:#141c28; --panel:#1e2937; --ink:#edf3fa; --muted:#b4c4d8; --line:#3a4a60; --accent:#9ec9ff; --warn:#ffd19b; --warn-bg:#392d20; --focus:#9ec9ff; } }
+:root[data-theme="light"] { color-scheme:light; }
+:root[data-theme="dark"] { color-scheme:dark; --surface:#141c28; --panel:#1e2937; --ink:#edf3fa; --muted:#b4c4d8; --line:#3a4a60; --accent:#9ec9ff; --warn:#ffd19b; --warn-bg:#392d20; --focus:#9ec9ff; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; color:var(--ink); }
+main { border:1px solid var(--line); border-radius:15px; padding:clamp(12px,3.2vw,22px); background:var(--surface); overflow-wrap:anywhere; }
+h1,h2,h3,p { margin:0; }
+h1 { font-size:1.4rem; line-height:1.28; letter-spacing:-.035em; }
+h2 { font-size:1.03rem; }
+h3 { font-size:.92rem; }
+section { margin-top:14px; }
+.kicker { color:var(--accent); font-size:.74rem; font-weight:750; letter-spacing:.13em; margin-bottom:3px; }
+.muted, .meta { color:var(--muted); font-size:.87rem; }
+header .muted { margin-top:4px; }
+.chips { display:flex; gap:6px; flex-wrap:wrap; margin:9px 0 0; padding:0; list-style:none; }
+.chip { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:2px 8px; font-size:.84rem; }
+.notice { color:var(--warn); background:var(--warn-bg); border-radius:8px; padding:7px 10px; margin-top:8px; font-size:.87rem; }
+summary { color:var(--ink); cursor:pointer; font-weight:650; }
+summary:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+.coverage { padding:7px 10px; border:1px solid var(--line); border-radius:8px; }
+.coverage[open] > summary { margin-bottom:6px; }
+ul { margin:3px 0 5px; padding-inline-start:1.25rem; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:9px; }
+.controls { display:flex; flex-wrap:wrap; gap:7px 10px; align-items:end; margin:7px 0; }
+label { display:grid; gap:2px; font-size:.8rem; color:var(--muted); }
+select,button { color:var(--ink); background:var(--surface); border:1px solid var(--line); padding:4px 8px; border-radius:7px; font:inherit; min-height:32px; }
+button { cursor:pointer; }
+button:disabled { cursor:default; opacity:.55; }
+.finding { padding:7px 9px; margin:5px 0; border:1px solid var(--line); border-radius:8px; }
+.finding > summary .meta { margin-inline-start:6px; font-weight:450; }
+.evidence { padding:7px 9px; border-radius:7px; background:var(--panel); margin-top:6px; min-width:0; }
+.evidence p + p, .evidence ul + p { margin-top:4px; }
+pre,textarea { display:block; margin:5px 0; padding:6px 8px; border:1px solid var(--line); border-radius:5px; white-space:pre-wrap; overflow-wrap:anywhere; font:.82rem/1.55 ui-monospace,monospace; color:var(--ink); background:var(--surface); }
+textarea { width:100%; }
+.pager { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+footer { border-top:1px solid var(--line); padding-top:8px; margin-top:12px; }
+</style>
+</head>
+<body>
+<main id="card">
+<header><p class="kicker">KODA SECURITY</p><h1 id="title">보안 점검 결과</h1><p id="status" class="muted" role="status">결과를 기다리는 중입니다.</p></header>
+<div id="result"></div>
+<footer class="muted">제공된 파일의 부분 정적 점검입니다. 미탐지는 해결 또는 안전을 증명하지 않습니다.</footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const protocol = '2026-01-26';
+  const card = document.getElementById('card');
+  const title = document.getElementById('title');
+  const status = document.getElementById('status');
+  const result = document.getElementById('result');
+  const host = window.parent;
+  const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const own = (record, key) => Object.prototype.hasOwnProperty.call(record, key);
+  const list = value => Array.isArray(value) ? value : [];
+  const asText = value => typeof value === 'string' ? value : '';
+  const asCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const states = new Map([['new','신규'], ['persistent','잔존'], ['moved','이동'], ['not_detected','이번 검사에서 미탐지'], ['needs_review','검토 필요'], ['incomparable','비교 불가']]);
+  const severities = new Map([['critical','치명적'], ['high','높음'], ['medium','보통'], ['low','낮음'], ['info','정보']]);
+  const execution = new Map([['completed','완료'], ['partial','일부 평가'], ['incomparable','비교 불가'], ['rejected','요청 거부'], ['busy','다른 검사 진행 중'], ['timed_out','시간 초과'], ['failed','실패'], ['not_evaluated','미검사']]);
+  const scopes = new Map([['code','코드'], ['secrets','비밀값'], ['configuration_text','텍스트 설정'], ['all_checks','전체 검사']]);
+  const evidenceRoles = new Map([['finding_location','발견 위치'], ['matched_setting','관찰된 설정'], ['dependency_manifest','관찰된 의존성 선언'], ['lockfile_not_in_snapshot','제공 범위에 잠금 파일 없음']]);
+  const verifications = new Map([['confirmed','관찰 근거 있음'], ['needs_review','검토 필요'], ['unverified','검증되지 않음']]);
+  const label = (labels, value) => labels.get(value) ?? (asText(value) || '정보 없음');
+  let ready = false;
+  let origin = '*';
+  let downloadCapable = false;
+  let downloadRequest;
+  let nextId = 2;
+  let lastSize = '';
+  let maxHeight = null;
+  const make = (tag, value = '', classes = '') => {
+    const node = document.createElement(tag);
+    if (classes) node.className = classes;
+    if (value !== '') node.textContent = value;
+    return node;
+  };
+  const send = message => host.postMessage({ jsonrpc:'2.0', ...message }, origin);
+  const notify = (method, params = {}) => send({ method, params });
+  const updateSize = () => {
+    if (!ready) return;
+    const bounds = card.getBoundingClientRect();
+    const width = Math.ceil(bounds.width);
+    const height = Math.min(Math.ceil(bounds.height), maxHeight ?? Infinity);
+    const size = `${width}x${height}`;
+    if (size === lastSize) return;
+    lastSize = size;
+    notify('ui/notifications/size-changed', { width, height });
+  };
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateSize) : null;
+  const context = value => {
+    if (!isRecord(value)) return;
+    if (value.theme === 'light' || value.theme === 'dark') document.documentElement.dataset.theme = value.theme;
+    const dimensions = value.containerDimensions;
+    if (isRecord(dimensions)) {
+      maxHeight = Number.isFinite(dimensions.maxHeight) && dimensions.maxHeight > 0 ? dimensions.maxHeight : null;
+      updateSize();
+    }
+  };
+  const getPayload = envelope => {
+    const known = item => isRecord(item) && (
+      (item.schema_version === 'koda-advisory-1' && Array.isArray(item.findings)) ||
+      (item.schema_version === 'koda-scan-summary-1' && item.details_omitted === true) ||
+      ((item.schema_version === 'koda-comparison-1' || item.schema_version === 'koda-comparison-summary-1') && isRecord(item.before) && isRecord(item.after)) ||
+      (item.schema_version === 'koda-report-1' && isRecord(item.comparison))
+    );
+    const extract = item => known(item) ? item : isRecord(item) && known(item.result) ? item.result : null;
+    const structured = extract(envelope.structuredContent);
+    if (structured) return structured;
+    for (const block of list(envelope.content)) {
+      if (block?.type !== 'text' || typeof block.text !== 'string' || block.text.length > 16 * 1024 * 1024) continue;
+      try {
+        const payload = extract(JSON.parse(block.text));
+        if (payload) return payload;
+      } catch { /* A human-readable text result is not a KODA document. */ }
+    }
+    return null;
+  };
+  const valuesList = values => {
+    const container = make('ul');
+    for (const value of values) container.append(make('li', value));
+    return container;
+  };
+  const place = item => {
+    const start = asCount(item.start_line ?? item.line);
+    const end = asCount(item.end_line);
+    return `${asText(item.path)}${start ? `:${start}${end && end > start ? `–${end}` : ''}` : ''}`;
+  };
+  const scanScope = (name, scan) => {
+    const section = make('div');
+    section.append(make('h3', name));
+    const details = [label(execution, scan.execution_status), label(execution, scan.coverage_status)];
+    const files = asCount(scan.received_file_count);
+    if (files !== null) details.push(`대상 ${files}개`);
+    const contextFiles = asCount(scan.received_context_file_count);
+    if (contextFiles) details.push(`참고 ${contextFiles}개`);
+    if (asText(scan.selected_standard)) details.push(scan.selected_standard);
+    if (asText(scan.error_code)) details.push(scan.error_code);
+    if (own(scan, 'findings_count')) {
+      const count = scan.execution_status === 'completed' ? asCount(scan.findings_count) : null;
+      details.push(count === null ? '발견 건수 미산정' : `발견 ${count}건${scan.findings_truncated ? ' 이상' : ''}`);
+    }
+    section.append(make('p', details.join(' · '), 'meta'));
+    if (scan.findings_truncated === true) section.append(make('p', '결과 일부가 응답 한도로 생략되었습니다.', 'notice'));
+    const missing = list(scan.unevaluated_files).filter(isRecord).map(item => [asText(item.path), label(scopes, item.scope), asText(item.reason)].filter(Boolean).join(' · '));
+    const gaps = list(scan.coverage_gaps).filter(item => typeof item === 'string');
+    if (missing.length || gaps.length) section.append(valuesList([...missing, ...gaps]));
+    return section;
+  };
+  const coverage = (payload, comparison) => {
+    const details = make('details', '', 'coverage');
+    details.append(make('summary', '검사 범위와 한계'));
+    if (comparison) {
+      const gaps = list(payload.comparison_gaps).filter(value => typeof value === 'string');
+      if (gaps.length) details.append(valuesList(gaps));
+      const grid = make('div', '', 'grid');
+      grid.append(scanScope('수정 전', payload.before), scanScope('수정 후', payload.after));
+      details.append(grid);
+    } else {
+      details.append(scanScope('단일 검사', payload));
+    }
+    const scans = comparison ? [payload.before, payload.after] : [payload];
+    if (scans.some(scan => scan.findings_truncated || scan.execution_status !== 'completed' || list(scan.unevaluated_files).length) || (comparison && payload.comparison_status !== 'completed')) details.open = true;
+    return details;
+  };
+  const evidence = (heading, item) => {
+    const block = make('div', '', 'evidence');
+    block.append(make('h3', heading), make('p', [place(item), asText(item.rule_id), label(verifications, item.verification_status)].filter(Boolean).join(' · '), 'meta'));
+    if (asText(item.redacted_snippet)) block.append(make('pre', item.redacted_snippet));
+    if (asText(item.reason)) block.append(make('p', item.reason));
+    if (asText(item.recommendation)) block.append(make('p', `권고: ${item.recommendation}`));
+    const criteria = list(item.criteria).filter(isRecord).map(value => [asText(value.criterion_id), asText(value.criterion_labels?.ko) || asText(value.criterion_labels?.en)].filter(Boolean).join(' · ')).filter(Boolean);
+    if (criteria.length) block.append(make('p', `기준: ${criteria.join(', ')}`, 'meta'));
+    if (item.criteria_truncated === true) block.append(make('p', '일부 관련 기준이 생략되었습니다.', 'meta'));
+    const trace = item.evidence_status === 'observed' ? list(item.evidence_trace).filter(step => isRecord(step) && evidenceRoles.has(step.role)) : [];
+    if (trace.length) {
+      block.append(make('p', '관찰 근거', 'meta'));
+      const steps = make('ul');
+      for (const step of trace) {
+        const entry = make('li', `${evidenceRoles.get(step.role)} · ${place(step)}`);
+        if (asText(step.redacted_snippet)) entry.append(make('pre', step.redacted_snippet));
+        steps.append(entry);
+      }
+      block.append(steps);
+    } else if (item.evidence_status === 'unavailable') {
+      block.append(make('p', '추가 관찰 근거가 제공되지 않았습니다.', 'meta'));
+    }
+    return block;
+  };
+  const preferred = record => isRecord(record.after) ? record.after : record.before;
+  const recordView = record => {
+    const item = preferred(record);
+    const detail = make('details', '', 'finding');
+    const summary = make('summary', asText(item.title) || asText(item.rule_id) || '발견사항');
+    const names = [record.status ? label(states, record.status) : '', label(severities, item.severity), place(item)].filter(Boolean);
+    summary.append(make('span', names.join(' · '), 'meta'));
+    detail.append(summary);
+    // Build details only when requested; findings can contain several standards per line.
+    detail.addEventListener('toggle', () => {
+      if (!detail.open || detail.childElementCount > 1) return;
+      if (asText(record.reason)) detail.append(make('p', record.reason));
+      if (isRecord(record.before)) detail.append(evidence('수정 전', record.before));
+      if (isRecord(record.after)) detail.append(evidence(record.status ? '수정 후' : '마스킹된 근거', record.after));
+    });
+    return detail;
+  };
+  const selectControl = (heading, options) => {
+    const wrapper = make('label', heading);
+    const control = make('select');
+    for (const [value, name] of options) {
+      const option = make('option', name);
+      option.value = value;
+      control.append(option);
+    }
+    wrapper.append(control);
+    return { wrapper, control };
+  };
+  const findings = (entries, comparison) => {
+    const section = make('section');
+    section.append(make('h2', comparison ? '변경 항목' : '발견사항'));
+    if (!entries.length) {
+      section.append(make('p', '응답에 포함된 상세 항목이 없습니다.', 'muted'));
+      return section;
+    }
+    const controls = make('div', '', 'controls');
+    const byState = selectControl('변경 상태', [['','전체'], ...states]);
+    const bySeverity = selectControl('위험도', [['','전체'], ...severities]);
+    if (comparison) controls.append(byState.wrapper);
+    controls.append(bySeverity.wrapper);
+    const results = make('div');
+    const nav = make('div', '', 'pager');
+    const pagination = make('span', '', 'meta');
+    pagination.setAttribute('role', 'status');
+    const back = make('button', '이전');
+    const next = make('button', '다음');
+    back.type = next.type = 'button';
+    nav.append(back, next, pagination);
+    section.append(controls, results, nav);
+    const pageSize = 5;
+    let page = 0;
+    const refresh = () => {
+      const rows = entries.filter(item => (!byState.control.value || item.status === byState.control.value) && (
+        !bySeverity.control.value || item.after?.severity === bySeverity.control.value || item.before?.severity === bySeverity.control.value));
+      const last = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+      page = Math.max(0, Math.min(last, page));
+      const shown = rows.slice(page * pageSize, (page + 1) * pageSize);
+      results.replaceChildren(...shown.map(recordView));
+      if (!shown.length) results.append(make('p', '이 조건에 맞는 항목이 없습니다.', 'muted'));
+      nav.hidden = last === 0;
+      back.disabled = page === 0;
+      next.disabled = page === last;
+      pagination.textContent = `${page + 1} / ${last + 1} 페이지 · ${rows.length}건`;
+    };
+    for (const control of [byState.control, bySeverity.control]) control.addEventListener('change', () => { page = 0; refresh(); });
+    back.addEventListener('click', () => { page--; refresh(); });
+    next.addEventListener('click', () => { page++; refresh(); });
+    refresh();
+    return section;
+  };
+  const showReport = report => {
+    const section = make('section');
+    section.append(make('h2', '점검 보고서'));
+    if (report.report_status === 'too_large') {
+      section.append(make('p', '보고서가 응답 한도를 초과했습니다. 검사 범위를 줄여 다시 요청하세요.', 'notice'));
+      return section;
+    }
+    if (typeof report.report !== 'string') return null;
+    const html = report.format === 'html';
+    const contents = [{ name:html ? 'report.html' : 'report.md', text:report.report, mimeType:html ? 'text/html' : 'text/markdown' }];
+    if (html && typeof report.report_detail === 'string') contents.push({ name:'report-detail.html', text:report.report_detail, mimeType:'text/html' });
+    const downloadStatus = make('p', '', 'meta');
+    downloadStatus.setAttribute('role','status');
+    if (downloadCapable && (html || report.format === 'markdown')) {
+      const action = make('button', contents.length > 1 ? '보고서 두 파일 저장' : '보고서 저장');
+      action.type = 'button';
+      action.addEventListener('click', () => {
+        if (downloadRequest || !ready) return;
+        const id = nextId++;
+        action.disabled = true;
+        downloadStatus.textContent = '호스트의 저장 확인을 기다리는 중입니다.';
+        const done = failed => {
+          downloadRequest = undefined;
+          action.disabled = false;
+          downloadStatus.textContent = failed ? '저장이 취소되었거나 호스트에서 처리하지 못했습니다.' : '호스트가 저장 요청을 처리했습니다.';
+        };
+        const timer = setTimeout(() => done(true), 30000);
+        downloadRequest = { id, timer, done };
+        send({ id, method:'ui/download-file', params:{ contents:contents.map(file => ({ type:'resource', resource:{
+          uri:`file:///${file.name}`, mimeType:file.mimeType, text:file.text,
+        }})) } });
+      });
+      section.append(action, downloadStatus);
+    }
+    if (contents.length > 1) section.append(make('p', '두 HTML 파일을 같은 폴더에 두면 보고서에서 상세 내용으로 이동할 수 있습니다.', 'meta'));
+    for (const file of contents) {
+      const plain = make('details');
+      plain.append(make('summary', `원문 보기 · ${file.name}`));
+      plain.addEventListener('toggle', () => {
+        if (!plain.open || plain.childElementCount > 1) return;
+        const field = make('textarea');
+        field.readOnly = true;
+        field.rows = 6;
+        field.setAttribute('aria-label', `보고서 원문: ${file.name}`);
+        field.value = file.text;
+        plain.append(field);
+      });
+      section.append(plain);
+    }
+    return section;
+  };
+  const render = envelope => {
+    result.replaceChildren();
+    title.textContent = '보안 점검 결과';
+    if (envelope.isError === true) {
+      status.textContent = '도구가 오류를 반환했습니다. 대화의 도구 응답을 확인하세요.';
+      return;
+    }
+    const payload = getPayload(envelope);
+    if (!payload) {
+      status.textContent = '표시할 결과 형식이 아닙니다. 대화의 텍스트 응답을 확인하세요.';
+      return;
+    }
+    const report = payload.schema_version === 'koda-report-1' ? payload : null;
+    const source = report ? payload.comparison : payload;
+    const comparison = isRecord(source.before) && isRecord(source.after);
+    if (report && !comparison) { status.textContent = '보고서의 비교 정보를 읽을 수 없습니다.'; return; }
+    title.textContent = report ? '수정 전후 점검 보고서' : comparison ? '수정 전후 비교' : '변경 파일 점검';
+    const currentState = comparison ? source.comparison_status : source.execution_status;
+    status.textContent = `${comparison ? '비교 상태' : '실행 상태'}: ${label(execution, currentState)}`;
+    const section = make('section');
+    const chips = make('ul', '', 'chips');
+    const counts = isRecord(source.counts) ? source.counts : {};
+    if (comparison) {
+      for (const [key, name] of states) {
+        const value = asCount(counts[key]);
+        if (value !== null) chips.append(make('li', `${name} ${value}`, 'chip'));
+      }
+    } else {
+      const findingCounts = new Map();
+      if (source.execution_status === 'completed') {
+        if (isRecord(source.severity_counts)) {
+          for (const [key] of severities) {
+            const value = asCount(source.severity_counts[key]);
+            if (value !== null && value > 0) findingCounts.set(key, value);
+          }
+        } else {
+          for (const item of list(source.findings)) if (isRecord(item)) findingCounts.set(item.severity, (findingCounts.get(item.severity) ?? 0) + 1);
+        }
+      }
+      for (const [key, name] of severities) if (findingCounts.has(key)) chips.append(make('li', `${name} ${findingCounts.get(key)}`, 'chip'));
+    }
+    if (chips.childElementCount) section.append(chips);
+    if (source.details_omitted === true) {
+      section.append(make('p', '상세 항목이 생략된 요약입니다.', 'notice'));
+      if (isRecord(source.next_action) && asText(source.next_action.message)) section.append(make('p', `다음 조치: ${source.next_action.message}`, 'notice'));
+    }
+    if (section.childElementCount) result.append(section);
+    const limits = make('section');
+    limits.append(coverage(source, comparison));
+    result.append(limits);
+    if (source.details_omitted !== true) {
+      const rows = comparison ? list(source.changes).filter(item => isRecord(item) && (isRecord(item.before) || isRecord(item.after))) : list(source.findings).filter(isRecord).map(item => ({ after:item }));
+      result.append(findings(rows, comparison));
+    }
+    if (report) {
+      const reportSection = showReport(report);
+      if (reportSection) result.append(reportSection);
+    }
+    updateSize();
+  };
+  const initializeTimer = setTimeout(() => { if (!ready) status.textContent = '호스트에 연결되지 않았습니다. 대화의 텍스트 응답을 확인하세요.'; }, 8000);
+  const onMessage = event => {
+    if (event.source !== host || host === window || (origin !== '*' && event.origin !== origin)) return;
+    const message = event.data;
+    if (!isRecord(message) || message.jsonrpc !== '2.0') return;
+    if (!ready) {
+      if (message.id !== 1 || own(message,'method')) return;
+      clearTimeout(initializeTimer);
+      if (!isRecord(message.result) || message.result.protocolVersion !== protocol) {
+        status.textContent = '이 호스트에서 결과 카드 프로토콜을 사용할 수 없습니다.';
+        return;
+      }
+      origin = event.origin && event.origin !== 'null' ? event.origin : '*';
+      downloadCapable = isRecord(message.result.hostCapabilities?.downloadFile);
+      context(message.result.hostContext);
+      ready = true;
+      notify('ui/notifications/initialized');
+      observer?.observe(card);
+      updateSize();
+      return;
+    }
+    if (message.method === 'ui/notifications/tool-result' && !own(message, 'id') && isRecord(message.params)) render(message.params);
+    if (message.method === 'ui/notifications/tool-cancelled' && !own(message, 'id')) status.textContent = '도구 실행이 취소되었습니다.';
+    if (message.method === 'ui/notifications/host-context-changed' && !own(message, 'id')) context(message.params);
+    if (downloadRequest && message.id === downloadRequest.id && !own(message, 'method')) {
+      clearTimeout(downloadRequest.timer);
+      downloadRequest.done(Boolean(message.error || !isRecord(message.result) || message.result.isError));
+    }
+    if (message.method === 'ping' && (typeof message.id === 'number' || typeof message.id === 'string')) send({ id:message.id, result:{} });
+    if (message.method === 'ui/resource-teardown' && (typeof message.id === 'number' || typeof message.id === 'string')) {
+      observer?.disconnect();
+      if (downloadRequest) clearTimeout(downloadRequest.timer);
+      send({ id:message.id, result:{} });
+      ready = false;
+      window.removeEventListener('message', onMessage);
+    }
+  };
+  window.addEventListener('message', onMessage);
+  if (host !== window) {
+    send({ id:1, method:'ui/initialize', params:{ appInfo:{ name:'KODA Security Results', version:'1.0.0' }, appCapabilities:{ availableDisplayModes:['inline'] }, protocolVersion:protocol } });
+  }
+})();
+</script>
+</body>
+</html>

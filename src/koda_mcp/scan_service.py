@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
 import multiprocessing
 import multiprocessing.forkserver
 import os
@@ -11,36 +13,43 @@ import threading
 import time
 import unicodedata
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from koda_core.checks import code_patterns, common, secrets
+from koda_core.checks import code_patterns, common, dependencies, secrets
 
+from ._worker import (
+    _RULE_ID,
+    _SEVERITY_RANK,
+    MAX_FILE_BYTES,
+    MAX_RESULT_BYTES,
+    _criteria_for_rule,
+    _rule_matches_standard,
+    _scan_worker,
+)
 from .contracts import (
     ChangedFilesRequest,
+    FilePerformance,
     GuidanceItem,
     GuidanceRequest,
     GuidanceResponse,
     ScanEngine,
     ScanFinding,
+    ScanPerformance,
     ScanResponse,
+    SnapshotFile,
+    StandardCriterion,
     StandardId,
+    StandardReference,
     UnevaluatedFile,
 )
-from ._worker import (
-    MAX_FILE_BYTES,
-    MAX_RESULT_BYTES,
-    _criteria_for_rule,
-    _rule_matches_standard,
-    _RULE_ID,
-    _scan_worker,
-    _SEVERITY_RANK,
-)
+from .evidence import evidence_fields
 from .standard_catalog_data import STANDARD_ORDER, STANDARD_REFERENCES
 
-
-MCP_SERVER_VERSION = "0.1.0"
+MCP_SERVER_VERSION = "0.3.0"
 MCP_SDK_VERSION = "2.0.0"
 # The vendored core includes local accuracy and performance fixes; the tree
 # hash below identifies the exact shipped sources rather than upstream alone.
@@ -91,6 +100,44 @@ _GENERATED_FILE_GAP = "generated_or_minified_files_not_evaluated"
 
 # ponytail: global lock, per-account workers only if one-at-a-time becomes a measured bottleneck.
 SCAN_LOCK = threading.Lock()
+_ADMISSION_STATE_LOCK = threading.Lock()
+_ADMISSION_WAITERS = 0
+MAX_QUEUED_SCANS = 4
+
+
+@asynccontextmanager
+async def scan_admission(wait_seconds: float = 0) -> AsyncIterator[bool]:
+    """Hold the process-wide slot, optionally waiting in a bounded queue."""
+    global _ADMISSION_WAITERS
+    if not math.isfinite(wait_seconds) or wait_seconds < 0:
+        raise ValueError("wait_seconds must be finite and nonnegative")
+    acquired = SCAN_LOCK.acquire(blocking=False)
+    queued = False
+    try:
+        if not acquired and wait_seconds > 0:
+            with _ADMISSION_STATE_LOCK:
+                if _ADMISSION_WAITERS < MAX_QUEUED_SCANS:
+                    _ADMISSION_WAITERS += 1
+                    queued = True
+            if queued:
+                deadline = time.monotonic() + wait_seconds
+                while not acquired:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.01, remaining))
+                    acquired = SCAN_LOCK.acquire(blocking=False)
+                with _ADMISSION_STATE_LOCK:
+                    _ADMISSION_WAITERS -= 1
+                    queued = False
+        yield acquired
+    finally:
+        if queued:
+            with _ADMISSION_STATE_LOCK:
+                _ADMISSION_WAITERS -= 1
+        if acquired:
+            SCAN_LOCK.release()
+
 GUIDANCE_RULE_IDS = (
     "secret.generic-assignment",
     "code.auth-disabled-endpoint",
@@ -171,24 +218,23 @@ def _response(
     findings_truncated: bool = False,
     unevaluated_files: list[UnevaluatedFile] | None = None,
 ) -> ScanResponse:
-    return ScanResponse(
-        request_id=request_id,
-        execution_status=execution_status,
-        coverage_status=coverage_status,
-        selected_standard=selected_standard,
-        received_file_count=file_count,
-        findings_truncated=findings_truncated,
-        temporary_source_state=temporary_source_state,
-        error_code=error_code,
-        coverage_gaps=coverage_gaps,
-        unevaluated_files=unevaluated_files or [],
-        findings=findings or [],
-        standard_references=_standard_references_for_rules(
-            {finding.rule_id for finding in findings or []},
-            selected_standard,
+    return ScanResponse.model_validate({
+        "request_id": request_id,
+        "execution_status": execution_status,
+        "coverage_status": coverage_status,
+        "selected_standard": selected_standard,
+        "received_file_count": file_count,
+        "findings_truncated": findings_truncated,
+        "temporary_source_state": temporary_source_state,
+        "error_code": error_code,
+        "coverage_gaps": coverage_gaps,
+        "unevaluated_files": unevaluated_files or [],
+        "findings": findings or [],
+        "standard_references": _standard_references_for_rules(
+            {finding.rule_id for finding in findings or []}, selected_standard,
         ),
-        engine=_engine(),
-    )
+        "engine": _engine(),
+    })
 
 
 
@@ -197,10 +243,10 @@ def _rule_metadata(rule_id: str) -> tuple[str, str]:
     for rule in secrets.SECRET_RULES:
         if rule.rule_id == rule_id:
             return rule.title, rule.recommendation
-    rule = next((item for item in code_patterns.CODE_PATTERN_RULES if item.rule_id == rule_id), None)
-    if rule is None:
+    code_rule = next((item for item in code_patterns.CODE_PATTERN_RULES if item.rule_id == rule_id), None)
+    if code_rule is None:
         raise RuntimeError(f"guidance rule is not present in copied core: {rule_id}")
-    return rule.title, rule.recommendation
+    return code_rule.title, code_rule.recommendation
 
 
 def get_security_guidance(request: GuidanceRequest) -> GuidanceResponse:
@@ -227,17 +273,17 @@ def get_security_guidance(request: GuidanceRequest) -> GuidanceResponse:
                 rule_id=rule_id,
                 title=title,
                 recommendation=recommendation,
-                criteria=criteria,
+                criteria=[StandardCriterion.model_validate(item) for item in criteria],
                 criteria_truncated=criteria_truncated,
             )
         )
     return GuidanceResponse(
         selected_standard=request.standard,
         items=items,
-        standard_references=_standard_references_for_rules(
-            {item.rule_id for item in items},
-            request.standard,
-        ),
+        standard_references=[
+            StandardReference.model_validate(item)
+            for item in _standard_references_for_rules({item.rule_id for item in items}, request.standard)
+        ],
     )
 
 
@@ -263,16 +309,16 @@ def _normalize_path(raw_path: str) -> str:
     return "/".join(segments)
 
 
-def _validate_files(request: ChangedFilesRequest) -> list[_ValidatedFile]:
+def _validate_file_roles(request: ChangedFilesRequest) -> tuple[list[_ValidatedFile], list[_ValidatedFile]]:
     if not request.files:
         raise _InvalidFileSet("empty_files")
-    if len(request.files) > MAX_FILES:
+    if len(request.files) + len(request.context_files) > MAX_FILES:
         raise _InvalidFileSet("too_many_files")
 
     validated: list[_ValidatedFile] = []
     seen: set[str] = set()
     total_bytes = 0
-    for item in request.files:
+    for item in [*request.files, *request.context_files]:
         normalized_path = _normalize_path(item.path)
         if normalized_path in seen:
             raise _InvalidFileSet("duplicate_path")
@@ -289,7 +335,20 @@ def _validate_files(request: ChangedFilesRequest) -> list[_ValidatedFile]:
         if total_bytes > MAX_REQUEST_BYTES:
             raise _InvalidFileSet("request_too_large")
         validated.append(_ValidatedFile(normalized_path, content))
-    return validated
+    return validated[:len(request.files)], validated[len(request.files):]
+
+
+def _validate_files(request: ChangedFilesRequest) -> list[_ValidatedFile]:
+    return _validate_file_roles(request)[0]
+
+
+def validate_scan_request(request: ChangedFilesRequest) -> str | None:
+    """Validate both file roles before admission or a comparison scan."""
+    try:
+        _validate_file_roles(request)
+    except _InvalidFileSet as exc:
+        return exc.error_code
+    return None
 
 
 def _is_generated_or_minified(content: bytes) -> bool:
@@ -387,11 +446,13 @@ def _read_worker_result(result_path: Path, input_paths: set[str]) -> tuple[list[
         if not isinstance(raw_findings, list) or not isinstance(truncated, bool) or len(raw_findings) > 200:
             return None
         findings: list[ScanFinding] = []
-        for item in raw_findings:
-            if not isinstance(item, dict) or set(item) != {
+        fields = {
                 "rule_id", "severity", "verification_status", "title", "path", "line", "recommendation",
                 "start_line", "end_line", "redacted_snippet", "reason", "criteria", "criteria_truncated"
-            }:
+        }
+        evidence_keys = {"evidence_status", "evidence_trace"}
+        for item in raw_findings:
+            if not isinstance(item, dict) or set(item) not in (fields, fields | evidence_keys):
                 return None
             if (
                 not isinstance(item["rule_id"], str)
@@ -405,7 +466,12 @@ def _read_worker_result(result_path: Path, input_paths: set[str]) -> tuple[list[
                 or (item["line"] is not None and not isinstance(item["redacted_snippet"], str))
             ):
                 return None
-            findings.append(ScanFinding.model_validate(item, strict=True))
+            finding = ScanFinding.model_validate(item, strict=True)
+            status, steps = evidence_fields(finding.rule_id, finding.verification_status, finding.path,
+                                            finding.line, finding.redacted_snippet)
+            if evidence_keys <= item.keys() and (item["evidence_status"] != status or item["evidence_trace"] != steps):
+                return None
+            findings.append(ScanFinding.model_validate({**item, "evidence_status": status, "evidence_trace": steps}, strict=True))
         if findings != sorted(
             findings,
             key=lambda item: (-_SEVERITY_RANK[item.severity], item.rule_id, item.path, item.line or 0),
@@ -413,6 +479,44 @@ def _read_worker_result(result_path: Path, input_paths: set[str]) -> tuple[list[
             return None
         return findings, truncated
     except (OSError, UnicodeError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+        return None
+
+
+def _read_worker_performance(result_path: Path, input_paths: set[str]) -> ScanPerformance | None:
+    """Only admit bounded numeric metrics and caller-provided paths from a child."""
+    try:
+        if not result_path.is_file() or result_path.stat().st_size > MAX_RESULT_BYTES:
+            return None
+        payload = json.loads(result_path.read_text(encoding="utf-8"))
+        if payload.get("version") != 1 or payload.get("status") != "ok":
+            return None
+        metrics = payload.get("performance")
+        if not isinstance(metrics, dict) or set(metrics) != {"files", "peak_rss_bytes"}:
+            return None
+        peak = metrics["peak_rss_bytes"]
+        if peak is not None and (isinstance(peak, bool) or not isinstance(peak, int) or not 0 <= peak <= 2 ** 63 - 1):
+            return None
+        rows = metrics["files"]
+        if not isinstance(rows, list) or len(rows) > len(input_paths):
+            return None
+        files = []
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {"path", "check_ms"}:
+                return None
+            path = row["path"]
+            checks = row["check_ms"]
+            if not isinstance(path, str) or path not in input_paths or path in seen:
+                return None
+            if not isinstance(checks, dict) or not set(checks) <= {"secrets", "dependencies", "configuration", "code"}:
+                return None
+            if any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) or not 0 <= value <= 86_400_000 for value in checks.values()):
+                return None
+            seen.add(path)
+            files.append(FilePerformance(path=path, check_ms=checks))
+        return ScanPerformance(phase_ms={}, files=files, peak_rss_bytes=peak)
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -467,52 +571,96 @@ def _terminate_server_after_cleanup_failure(request_id: str) -> None:
         os._exit(70)
 
 
-async def scan_changed_files(request: ChangedFilesRequest) -> ScanResponse:
+async def scan_changed_files(
+    request: ChangedFilesRequest,
+    *,
+    admitted: bool = False,
+    timeout_seconds: float | None = None,
+) -> ScanResponse:
+    started = time.perf_counter()
     request_id = str(uuid.uuid4())
-    file_count = len(request.files)
+    phases: dict[str, float] = {}
+    validation_started = time.perf_counter()
     try:
-        files = _validate_files(request)
+        files, context_files = _validate_file_roles(request)
     except _InvalidFileSet as exc:
-        return _response(
-            request_id,
-            file_count,
-            request.standard,
-            execution_status="rejected",
-            coverage_status="not_evaluated",
-            temporary_source_state="not_created",
-            error_code=exc.error_code,
+        phases["validation"] = (time.perf_counter() - validation_started) * 1000
+        response = _response(
+            request_id, len(request.files), request.standard,
+            execution_status="rejected", coverage_status="not_evaluated",
+            temporary_source_state="not_created", error_code=exc.error_code,
             coverage_gaps=["not_evaluated"],
         )
+        response.received_context_file_count = len(request.context_files)
+        phases["total"] = (time.perf_counter() - started) * 1000
+        response.performance = ScanPerformance(phase_ms=phases)
+        return response
+    phases["validation"] = (time.perf_counter() - validation_started) * 1000
+    timeout = SCAN_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("timeout_seconds must be finite and nonnegative")
 
-    if not SCAN_LOCK.acquire(blocking=False):
-        return _response(
-            request_id,
-            file_count,
-            request.standard,
-            execution_status="busy",
-            coverage_status="not_evaluated",
-            temporary_source_state="not_created",
-            error_code="busy",
-            coverage_gaps=["not_evaluated"],
-        )
+    async def execute(slot: bool) -> ScanResponse:
+        if not slot:
+            return _response(
+                request_id, len(request.files), request.standard,
+                execution_status="busy", coverage_status="not_evaluated",
+                temporary_source_state="not_created", error_code="busy",
+                coverage_gaps=["not_evaluated"],
+            )
+        return await _scan_admitted(request, files, context_files, request_id, timeout, phases)
 
+    if admitted:
+        response = await execute(True)
+    else:
+        async with scan_admission() as slot:
+            response = await execute(slot)
+    response.received_context_file_count = len(context_files)
+    response.context_files = [
+        SnapshotFile(path=item.path, content_sha256=hashlib.sha256(item.content).hexdigest(),
+                     size_bytes=len(item.content)) for item in context_files
+    ]
+    phases["total"] = (time.perf_counter() - started) * 1000
+    if response.performance is None:
+        response.performance = ScanPerformance(phase_ms=phases)
+    else:
+        response.performance.phase_ms = phases
+    return response
+
+
+async def _scan_admitted(
+    request: ChangedFilesRequest,
+    files: list[_ValidatedFile],
+    context_files: list[_ValidatedFile],
+    request_id: str,
+    timeout_seconds: float,
+    phases: dict[str, float],
+) -> ScanResponse:
+    file_count = len(files)
     root: Path | None = None
     process: multiprocessing.Process | None = None
     response: ScanResponse
+    worker_performance: ScanPerformance | None = None
     try:
         try:
             unanalyzed = tuple(
                 item.path for item in files if _is_generated_or_minified(item.content)
             )
-            root = _write_request_files(files, request_id)
+            write_started = time.perf_counter()
+            root = _write_request_files([*files, *context_files], request_id)
+            phases["write"] = (time.perf_counter() - write_started) * 1000
             result_path = root / f".result-{uuid.uuid4().hex}.json"
             context = multiprocessing.get_context(WORKER_START_METHOD)
-            process = context.Process(
+            # Runtime contexts provide Process; typeshed BaseContext omits it.
+            process = context.Process(  # type: ignore[attr-defined]
                 target=_scan_worker,
-                args=(str(root), str(result_path), request.standard, unanalyzed),
+                args=(str(root), str(result_path), request.standard, unanalyzed,
+                      tuple(item.path for item in context_files)),
             )
+            worker_started = time.perf_counter()
             process.start()
-            await asyncio.to_thread(process.join, SCAN_TIMEOUT_SECONDS)
+            await asyncio.to_thread(process.join, timeout_seconds)
+            phases["worker"] = (time.perf_counter() - worker_started) * 1000
             if process.is_alive():
                 await _stop_worker(process)
                 response = _response(
@@ -527,7 +675,10 @@ async def scan_changed_files(request: ChangedFilesRequest) -> ScanResponse:
                 )
             else:
                 input_paths = {item.path for item in files}
+                result_started = time.perf_counter()
                 parsed = _read_worker_result(result_path, input_paths)
+                worker_performance = _read_worker_performance(result_path, input_paths)
+                phases["result"] = (time.perf_counter() - result_started) * 1000
                 if process.exitcode != 0:
                     response = _response(
                         request_id,
@@ -576,7 +727,13 @@ async def scan_changed_files(request: ChangedFilesRequest) -> ScanResponse:
                         gaps.append("unsupported_text_file_types_not_evaluated")
                     if request.standard != "all":
                         gaps.append("findings_filtered_by_selected_standard")
-                    if any(Path(item.path).name == "package.json" for item in files):
+                    provided_paths = {item.path for item in [*files, *context_files]}
+                    if any(
+                        Path(item.path).name == "package.json"
+                        and not any((Path(item.path).parent / lock).as_posix() in provided_paths
+                                    for lock in dependencies.LOCKFILES)
+                        for item in files
+                    ):
                         gaps.append("dependency_lockfile_presence_not_evaluated")
                     if unanalyzed:
                         gaps.append(_GENERATED_FILE_GAP)
@@ -595,6 +752,16 @@ async def scan_changed_files(request: ChangedFilesRequest) -> ScanResponse:
                         findings_truncated=findings_truncated,
                         unevaluated_files=unevaluated_files,
                     )
+        except asyncio.CancelledError:
+            if process is not None and process.is_alive():
+                stopping = asyncio.create_task(_stop_worker(process))
+                while not stopping.done():
+                    try:
+                        await asyncio.shield(stopping)
+                    except asyncio.CancelledError:
+                        continue
+                stopping.result()
+            raise
         except BaseException:
             if process is not None and process.is_alive():
                 await _stop_worker(process)
@@ -609,8 +776,10 @@ async def scan_changed_files(request: ChangedFilesRequest) -> ScanResponse:
                 coverage_gaps=["not_evaluated"],
             )
     finally:
+        cleanup_started = time.perf_counter()
         cleaned = not (process is not None and process.is_alive()) and _cleanup_temp_root(root)
-        SCAN_LOCK.release()
+        phases["cleanup"] = (time.perf_counter() - cleanup_started) * 1000
         if not cleaned:
             _terminate_server_after_cleanup_failure(request_id)
+    response.performance = worker_performance
     return response

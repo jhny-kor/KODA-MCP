@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from typing import Any
 from koda_core import models
 from koda_core.checks import code_patterns, common, configuration, dependencies, secrets
 
+from .evidence import evidence_fields
 from .standard_catalog_data import RULE_STANDARD_MAPPINGS
 
 MAX_FILE_BYTES = 512 * 1024
@@ -138,6 +141,9 @@ def _safe_finding(
         raise ValueError("finding path was not provided")
     start_line, end_line, redacted_snippet = _redacted_source_location(finding)
     criteria, criteria_truncated = _criteria_for_rule(finding.rule_id, selected_standard)
+    evidence_status, evidence_trace = evidence_fields(
+        finding.rule_id, finding.verification_status, relative, finding.line, redacted_snippet,
+    )
     return {
         "rule_id": finding.rule_id,
         "severity": finding.severity,
@@ -160,6 +166,8 @@ def _safe_finding(
         ),
         "criteria": criteria,
         "criteria_truncated": criteria_truncated,
+        "evidence_status": evidence_status,
+        "evidence_trace": evidence_trace,
     }
 
 
@@ -183,11 +191,21 @@ def _write_worker_result(result_path: Path, payload: dict[str, Any]) -> None:
         handle.write(encoded)
 
 
+def _peak_rss_bytes() -> int | None:
+    try:
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return int(peak if sys.platform == "darwin" else peak * 1024)
+    except (ImportError, OSError, ValueError):
+        return None
+
+
 def _scan_worker(
     temp_root_value: str,
     result_path_value: str,
     selected_standard: str = DEFAULT_STANDARD_ID,
     unanalyzed_paths: tuple[str, ...] = (),
+    context_paths: tuple[str, ...] = (),
 ) -> None:
     root = Path(temp_root_value)
     result_path = Path(result_path_value)
@@ -204,16 +222,23 @@ def _scan_worker(
             for path in root.rglob("*")
             if path.is_file() and path != result_path
         )
+        context_files = set(context_paths)
+        files = [path for path in files if path.relative_to(root).as_posix() not in context_files]
         input_paths = {path.relative_to(root).as_posix() for path in files}
         unanalyzed = set(unanalyzed_paths)
         raw_findings: list[models.Finding] = []
+        file_timings = []
         for path in files:
             # Written to the tree but not scanned: sibling-file checks still see
             # it, while no line rule is handed a line it cannot bound.
             if path.relative_to(root).as_posix() in unanalyzed:
                 continue
-            for _category, checker in CHECKS:
+            check_ms = {}
+            for category, checker in CHECKS:
+                check_started = time.perf_counter()
                 raw_findings.extend(checker(path, target))
+                check_ms[category] = (time.perf_counter() - check_started) * 1000
+            file_timings.append({"path": path.relative_to(root).as_posix(), "check_ms": check_ms})
         findings = [
             _safe_finding(finding, root, input_paths, selected_standard)
             for finding in raw_findings
@@ -228,6 +253,7 @@ def _scan_worker(
                 "status": "ok",
                 "findings": findings[:200],
                 "findings_truncated": findings_truncated,
+                "performance": {"files": file_timings, "peak_rss_bytes": _peak_rss_bytes()},
             },
         )
     except BaseException:

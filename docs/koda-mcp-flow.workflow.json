@@ -3,6 +3,7 @@
   "diagram_type": "workflow",
   "meta": {
     "title": "KODA-MCP 요청 처리 흐름",
+    "output": "docs/koda-mcp-flow.html",
     "quality_profile": "showcase",
     "legend": {
       "mode": "auto",
@@ -86,7 +87,7 @@
       "col": 0,
       "type": "external",
       "label": "변경 파일 전송",
-      "sublabel": "Continue / Open WebUI",
+      "sublabel": "Open WebUI",
       "width": 150
     },
     {

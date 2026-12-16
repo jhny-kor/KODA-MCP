@@ -2,8 +2,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    field_validator,
+    model_validator,
+)
 
 StandardId = Literal[
     "all",
@@ -58,6 +64,7 @@ class ChangedFilesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     files: list[ChangedFile]
+    context_files: list[ChangedFile] = Field(default_factory=list)
     standard: StandardId = "sw-dev-security-49"
 
 
@@ -129,6 +136,15 @@ class GuidanceResponse(BaseModel):
     coverage_notice: str = "static_guidance_not_project_review"
 
 
+class EvidenceStep(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    role: Literal["finding_location", "matched_setting", "dependency_manifest", "lockfile_not_in_snapshot"]
+    path: str
+    line: int | None = Field(default=None, ge=1)
+    redacted_snippet: str | None = Field(default=None, max_length=500)
+
+
 class ScanFinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -150,6 +166,11 @@ class ScanFinding(BaseModel):
     recommendation: str
     criteria: list[StandardCriterion] = Field(description="Mapped criteria ordered with direct controls first")
     criteria_truncated: bool = Field(description="True when lower-priority related mappings were omitted")
+    evidence_status: Literal["observed", "unavailable"] = "unavailable"
+    evidence_trace: list[EvidenceStep] = Field(
+        default_factory=list, max_length=2,
+        description="Observed facts within the submitted snapshot; not a data-flow trace",
+    )
 
 
 class ScanEngine(BaseModel):
@@ -167,6 +188,29 @@ class UnevaluatedFile(BaseModel):
     path: str
     scope: Literal["code", "secrets", "configuration_text", "all_checks"]
     reason: Literal["unsupported_code_file_type", "unsupported_text_file_type", "line_length_limit"]
+
+
+class SnapshotFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    content_sha256: str
+    size_bytes: int
+
+
+class FilePerformance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    check_ms: dict[str, float]
+
+
+class ScanPerformance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phase_ms: dict[str, float]
+    files: list[FilePerformance] = Field(default_factory=list)
+    peak_rss_bytes: int | None = None
 
 
 class ScanResponse(BaseModel):
@@ -194,6 +238,8 @@ class ScanResponse(BaseModel):
         "scan_timeout",
         "scanner_error",
         "result_invalid",
+        "comparison_aborted",
+        "comparison_timeout",
         None,
     ]
     coverage_gaps: list[str]
@@ -208,3 +254,130 @@ class ScanResponse(BaseModel):
         description="Mappings support explanation and are not a formal violation or compliance decision",
     )
     engine: ScanEngine
+    received_context_file_count: int = 0
+    context_files: list[SnapshotFile] = Field(default_factory=list)
+    performance: ScanPerformance | None = None
+
+
+class PathMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    before_path: str
+    after_path: str
+
+
+class ComparisonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    before_files: list[ChangedFile] = Field(min_length=1, max_length=20)
+    after_files: list[ChangedFile] = Field(min_length=1, max_length=20)
+    before_context_files: list[ChangedFile] = Field(default_factory=list, max_length=20)
+    after_context_files: list[ChangedFile] = Field(default_factory=list, max_length=20)
+    path_mappings: list[PathMapping] = Field(default_factory=list, max_length=20)
+    queue_timeout_seconds: float = Field(default=2.0, ge=0, le=10)
+    total_timeout_seconds: float = Field(default=120.0, gt=0, le=120)
+    standard: StandardId = "sw-dev-security-49"
+
+    @model_validator(mode="after")
+    def validate_combined_size(self) -> ComparisonRequest:
+        # Both snapshots share the existing request budget; each scan still
+        # applies its own path, type and per-file limits before writing files.
+        files = self.before_files + self.after_files + self.before_context_files + self.after_context_files
+        if sum(_utf8_size(item.content) for item in files) > 5 * 1024 * 1024:
+            raise ValueError("combined snapshots must not exceed 5 MiB")
+        return self
+
+
+ChangeStatus = Literal["new", "persistent", "moved", "not_detected", "needs_review", "incomparable"]
+
+
+class FindingChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: ChangeStatus
+    before: ScanFinding | None = None
+    after: ScanFinding | None = None
+    reason: str
+
+
+class ComparisonResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["koda-comparison-1"] = "koda-comparison-1"
+    advisory_only: Literal[True] = True
+    blocking: Literal[False] = False
+    comparison_status: Literal["completed", "partial", "incomparable"]
+    comparison_gaps: list[str]
+    before: ScanResponse
+    after: ScanResponse
+    before_files: list[SnapshotFile] = Field(default_factory=list)
+    after_files: list[SnapshotFile] = Field(default_factory=list)
+    changes: list[FindingChange]
+    counts: dict[ChangeStatus, int]
+    performance_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class ScanSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    execution_status: str
+    coverage_status: str
+    selected_standard: StandardId
+    received_file_count: int
+    received_context_file_count: int
+    findings_count: int
+    severity_counts: dict[str, int]
+    findings_truncated: bool
+    temporary_source_state: str
+    error_code: str | None
+    coverage_gaps: list[str]
+    unevaluated_files: list[UnevaluatedFile]
+    context_files: list[SnapshotFile]
+    engine: ScanEngine
+    performance: ScanPerformance | None
+
+
+class ComparisonSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["koda-comparison-summary-1"] = "koda-comparison-summary-1"
+    advisory_only: Literal[True] = True
+    blocking: Literal[False] = False
+    details_omitted: Literal[True] = True
+    comparison_status: Literal["completed", "partial", "incomparable"]
+    comparison_gaps: list[str]
+    before: ScanSummary
+    after: ScanSummary
+    before_files: list[SnapshotFile]
+    after_files: list[SnapshotFile]
+    counts: dict[ChangeStatus, int]
+    performance_ms: dict[str, float]
+
+
+class ComparisonOutput(RootModel[ComparisonResponse | ComparisonSummary]):
+    # A root object keeps MCP SDK union handling from adding a new "result"
+    # envelope to the existing wire contract.
+    model_config = ConfigDict(json_schema_extra={"type": "object"})
+
+
+ReportFormat = Literal["markdown", "html"]
+ComparisonDetail = Literal["full", "summary"]
+ReportDetail = Literal["full", "summary", "report"]
+
+
+class SecurityReportResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["koda-report-1"] = "koda-report-1"
+    advisory_only: Literal[True] = True
+    blocking: Literal[False] = False
+    format: ReportFormat
+    media_type: Literal["text/markdown", "text/html"]
+    comparison: ComparisonResponse | ComparisonSummary
+    report: str | None
+    detail: ReportDetail = "full"
+    report_detail: str | None = None
+    report_status: Literal["ready", "omitted", "too_large"] = "ready"
+    report_filename: str | None = None
+    report_detail_filename: str | None = None

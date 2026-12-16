@@ -9,24 +9,23 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 from typing import Any
+from unittest import mock
 
 from mcp.client import Client
 
-from koda_mcp import scan_service
-
 import koda_mcp.server as server_module
+from koda_mcp import scan_service
+from koda_mcp.contracts import ComparisonResponse, SecurityReportResponse
 from koda_mcp.server import (
     AuthConfig,
     TokenRecord,
-    _LazyConfiguredApp,
     _build_mcp_server,
+    _LazyConfiguredApp,
     _match_token,
     create_app,
     load_config,
 )
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -361,7 +360,10 @@ class ServerTests(unittest.TestCase):
     def test_tools_have_exact_contract_and_in_memory_guidance_works(self) -> None:
         server = _build_mcp_server()
         tools = asyncio.run(server.list_tools())
-        self.assertEqual({tool.name for tool in tools}, {"koda_get_security_guidance", "koda_scan_changed_files"})
+        self.assertEqual({tool.name for tool in tools}, {
+            "koda_get_security_guidance", "koda_preflight", "koda_scan_changed_files",
+            "koda_compare_changed_files", "koda_generate_security_report",
+        })
         for tool in tools:
             self.assertIsNotNone(tool.output_schema)
             self.assertIn("criteria", tool.description)
@@ -439,6 +441,185 @@ class ServerTests(unittest.TestCase):
             {criterion["standard_id"] for criterion in all_item["criteria"]},
             {reference["standard_id"] for reference in all_guidance_result.structured_content["standard_references"]},
         )
+
+    def test_comparison_and_reports_work_through_in_memory_mcp(self) -> None:
+        server = _build_mcp_server()
+        arguments = {
+            "before_files": [{"path": "auth.py", "content": 'password = "before-secret-sentinel"\n'}],
+            "after_files": [{"path": "auth.py", "content": "value = 1\n"}],
+        }
+
+        async def call() -> tuple[Any, Any, Any]:
+            async with Client(server) as client:
+                comparison = await client.call_tool("koda_compare_changed_files", arguments)
+                markdown = await client.call_tool("koda_generate_security_report", arguments)
+                html = await client.call_tool("koda_generate_security_report", {**arguments, "format": "html"})
+                return comparison, markdown, html
+
+        comparison, markdown, html = asyncio.run(call())
+        for result in (comparison, markdown, html):
+            self.assertFalse(result.is_error)
+            self.assertNotIn("before-secret-sentinel", json.dumps(result.structured_content))
+            self.assertEqual(json.loads(result.content[0].text), result.structured_content)
+        validated = ComparisonResponse.model_validate(comparison.structured_content)
+        self.assertEqual(validated.comparison_status, "completed")
+        self.assertGreater(validated.counts["not_detected"], 0)
+        for result, expected_format, media_type in (
+            (markdown, "markdown", "text/markdown"), (html, "html", "text/html"),
+        ):
+            validated_report = SecurityReportResponse.model_validate(result.structured_content)
+            self.assertEqual(validated_report.format, expected_format)
+            self.assertEqual(validated_report.media_type, media_type)
+            self.assertTrue(validated_report.report)
+            self.assertEqual(validated_report.comparison.comparison_status, "completed")
+
+    def _http_tool_call(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        body = json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }).encode("utf-8")
+        headers = [
+            (b"host", b"koda-mcp.internal.example"),
+            (b"authorization", f"Bearer {self.token}".encode("ascii")),
+            (b"content-type", b"application/json"),
+            (b"accept", b"application/json, text/event-stream"),
+        ]
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            messages, _ = asyncio.run(self._call_with_lifespan(
+                create_app(self.config_path), self._scope("POST", "/mcp", headers), body,
+            ))
+        self.assertEqual(next(item["status"] for item in messages if item["type"] == "http.response.start"), 200)
+        document = json.loads(b"".join(item.get("body", b"") for item in messages if item["type"] == "http.response.body"))
+        record = json.loads(stream.getvalue().strip().splitlines()[-1])
+        self.assertNotIn(self.token, stream.getvalue())
+        return document, record
+
+    def test_http_comparison_and_report_audit_both_snapshots_without_sources(self) -> None:
+        secret = "http-comparison-sentinel-secret"
+        arguments = {
+            "before_files": [{"path": "auth.py", "content": f'password = "{secret}"\n'}],
+            "after_files": [{"path": "auth.py", "content": "value = 1\n"}],
+        }
+        for name in ("koda_compare_changed_files", "koda_generate_security_report"):
+            with self.subTest(name=name):
+                document, record = self._http_tool_call(name, arguments)
+                self.assertFalse(document["result"].get("isError", False))
+                structured = document["result"]["structuredContent"]
+                comparison = structured.get("comparison", structured)
+                ComparisonResponse.model_validate(comparison)
+                self.assertEqual(comparison["comparison_status"], "completed")
+                self.assertEqual(record["file_count"], 2)
+                self.assertEqual(record["total_bytes"], sum(
+                    len(item["content"].encode("utf-8"))
+                    for key in ("before_files", "after_files") for item in arguments[key]
+                ))
+                self.assertEqual(record["execution_status"], "completed")
+                self.assertEqual(record["cleanup_status"], "deleted")
+                expected_severities: dict[str, int] = {}
+                for snapshot in ("before", "after"):
+                    for finding in comparison[snapshot]["findings"]:
+                        severity = finding["severity"]
+                        expected_severities[severity] = expected_severities.get(severity, 0) + 1
+                self.assertEqual(record["finding_severity_counts"], expected_severities)
+                self.assertNotIn(secret, json.dumps(document))
+                self.assertNotIn(secret, json.dumps(record))
+
+    def test_http_tools_reject_unknown_arguments(self) -> None:
+        files = [{"path": "clean.py", "content": "value = 1\n"}]
+        for name, arguments in (
+            ("koda_get_security_guidance", {"task_summary": "review"}),
+            ("koda_scan_changed_files", {"files": files}),
+            ("koda_compare_changed_files", {"before_files": files, "after_files": files}),
+            ("koda_generate_security_report", {"before_files": files, "after_files": files}),
+        ):
+            with self.subTest(name=name):
+                document, record = self._http_tool_call(name, {**arguments, "unexpected": True})
+                self.assertTrue(document.get("error") or document.get("result", {}).get("isError"))
+                self.assertEqual(record["execution_status"], "failed")
+
+    def test_incomparable_response_is_audited_as_failed(self) -> None:
+        arguments = {
+            "before_files": [{"path": "../invalid.py", "content": "value = 1\n"}],
+            "after_files": [{"path": "clean.py", "content": "value = 1\n"}],
+        }
+        for name in ("koda_compare_changed_files", "koda_generate_security_report"):
+            with self.subTest(name=name):
+                document, record = self._http_tool_call(name, arguments)
+                structured = document["result"]["structuredContent"]
+                comparison = structured.get("comparison", structured)
+                self.assertEqual(comparison["comparison_status"], "incomparable")
+                self.assertEqual(record["execution_status"], "failed")
+                self.assertIn(record["cleanup_status"], {"not_created", "deleted"})
+
+    def test_comparison_validation_errors_do_not_echo_source(self) -> None:
+        secret = "invalid-snapshot-source-sentinel"
+        arguments = {
+            "before_files": [],
+            "after_files": [{"path": "auth.py", "content": secret}],
+        }
+        for name in ("koda_compare_changed_files", "koda_generate_security_report"):
+            document, record = self._http_tool_call(name, arguments)
+            self.assertTrue(document.get("error") or document.get("result", {}).get("isError"))
+            self.assertNotIn(secret, json.dumps(document))
+            self.assertEqual(record["execution_status"], "failed")
+
+    def test_http_compact_modes_preserve_counts_and_partial_success_audit(self) -> None:
+        arguments = {
+            "before_files": [{"path": ".env", "content": 'password = "compact-private-sentinel"\n'}],
+            "after_files": [{"path": ".env", "content": "PASSWORD_REF=env\n"}],
+        }
+        for tool, detail in (
+            ("koda_compare_changed_files", "summary"),
+            ("koda_generate_security_report", "summary"),
+            ("koda_generate_security_report", "report"),
+        ):
+            with self.subTest(tool=tool, detail=detail):
+                document, record = self._http_tool_call(tool, {**arguments, "detail": detail})
+                self.assertFalse(document["result"].get("isError"))
+                payload = document["result"]["structuredContent"]
+                summary = payload.get("comparison", payload)
+                self.assertTrue(summary["details_omitted"])
+                self.assertEqual(summary["comparison_status"], "partial")
+                self.assertGreater(summary["counts"]["not_detected"], 0)
+                self.assertNotIn("findings", summary["before"])
+                self.assertGreater(summary["before"]["findings_count"], 0)
+                self.assertEqual(record["execution_status"], "completed")
+                self.assertTrue(record["finding_severity_counts"])
+                self.assertEqual(record["performance"]["comparison_status"], "partial")
+                self.assertNotIn("compact-private-sentinel", json.dumps(document))
+                if tool == "koda_generate_security_report":
+                    self.assertIsNone(payload["report"]) if detail == "summary" else self.assertTrue(payload["report"])
+
+    def test_http_reference_files_and_explicit_rename(self) -> None:
+        arguments = {
+            "before_files": [{"path": "old.py", "content": 'password = "rename-private-sentinel"\n'}],
+            "after_files": [{"path": "new.py", "content": 'password = "rename-private-sentinel"\n'}],
+            "before_context_files": [{"path": "context.env", "content": 'password = "reference-private-sentinel"\n'}],
+            "after_context_files": [{"path": "context.env", "content": 'password = "reference-private-sentinel"\n'}],
+            "path_mappings": [{"before_path": "old.py", "after_path": "new.py"}],
+        }
+        document, record = self._http_tool_call("koda_compare_changed_files", arguments)
+        self.assertFalse(document["result"].get("isError"))
+        result = document["result"]["structuredContent"]
+        self.assertEqual(result["counts"]["moved"], 1)
+        self.assertEqual(result["before"]["received_context_file_count"], 1)
+        self.assertEqual([item["path"] for item in result["before"]["context_files"]], ["context.env"])
+        self.assertEqual({item["path"] for item in result["before"]["findings"]}, {"old.py"})
+        self.assertEqual(record["file_count"], 4)
+        self.assertTrue(record["performance"]["check_ms"])
+        self.assertNotIn("private-sentinel", json.dumps(document))
+        self.assertNotIn("old.py", json.dumps(record))
+
+    def test_http_rejects_unknown_modes_and_excessive_queue_budgets(self) -> None:
+        base = {
+            "before_files": [{"path": "app.py", "content": ""}],
+            "after_files": [{"path": "app.py", "content": ""}],
+        }
+        for extra in ({"detail": "unknown"}, {"queue_timeout_seconds": 11.0}, {"total_timeout_seconds": 121.0}):
+            document, record = self._http_tool_call("koda_compare_changed_files", {**base, **extra})
+            self.assertTrue(document.get("error") or document.get("result", {}).get("isError"))
+            self.assertEqual(record["execution_status"], "failed")
 
     def test_config_must_be_owner_readable_only(self) -> None:
         os.chmod(self.config_path, 0o600)
@@ -519,7 +700,7 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(next(message["status"] for message in messages if message["type"] == "http.response.start"), 413)
 
-    def test_deployment_and_continue_contracts_are_documented(self) -> None:
+    def test_deployment_contracts_are_documented(self) -> None:
         compose = (ROOT / "deploy" / "compose.yaml").read_text(encoding="utf-8")
         dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
         nginx = (ROOT / "deploy" / "nginx-mcp.conf.example").read_text(encoding="utf-8")
@@ -541,10 +722,25 @@ class ServerTests(unittest.TestCase):
         self.assertIn("location = /mcp", nginx)
         self.assertIn("location = /healthz", nginx)
         self.assertIn("client_max_body_size 8m", nginx)
-        self.assertIn("mcpServers:", readme)
-        self.assertIn("caBundlePath: <ABSOLUTE_INTERNAL_CA_PATH>", readme)
-        self.assertIn("Authorization: Bearer ${{ secrets.KODA_MCP_TOKEN }}", readme)
-        self.assertIn("모든 finding을 합치거나 생략하지 말고 각각 별도 절로 출력한다", readme)
+        self.assertIn("proxy_read_timeout 150s", nginx)
+        self.assertIn("## Open WebUI 연결", readme)
+        self.assertIn("https://<KODA_FQDN>/mcp", readme)
+        self.assertIn("koda_generate_security_report", readme)
+
+    def test_documented_client_and_example_settings_match_openwebui(self) -> None:
+        example = json.loads((ROOT / "deploy" / "koda_mcp.example.json").read_text(encoding="utf-8"))
+        self.assertEqual([token["id"] for token in example["tokens"]], ["openwebui-service"])
+        self.assertEqual(example["allowed_origins"], ["https://openwebui.internal.example"])
+        flow = json.loads((ROOT / "docs" / "koda-mcp-flow.workflow.json").read_text(encoding="utf-8"))
+        request_node = next(node for node in flow["nodes"] if node["id"] == "request")
+        self.assertEqual(request_node["sublabel"], "Open WebUI")
+        html = (ROOT / "docs" / "koda-mcp-flow.html").read_text(encoding="utf-8")
+        self.assertIn('data-node-sublabel="Open WebUI"', html)
+        guide = (ROOT / "deploy" / "README-airgap.ko.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "koda_get_security_guidance,koda_scan_changed_files,koda_compare_changed_files,koda_generate_security_report",
+            guide,
+        )
 
 
 if __name__ == "__main__":
