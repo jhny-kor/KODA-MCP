@@ -35,7 +35,7 @@ class AirgapArchiveTests(unittest.TestCase):
         self.work = Path(self.temporary.name)
         self.bundle = self.work / "koda-mcp-security-0.2.0-linux-amd64"
         self.bundle.mkdir()
-        for name in ["install.sh", "doctor.sh", "helpers/airgap_config.py", "helpers/airgap_probe.py", "deploy/compose.yaml", "deploy/nginx-mcp.conf.example", "deploy/Dockerfile", "deploy/README-airgap.ko.md", "config/koda_mcp.example.json", "README.md", "README-airgap.ko.md", "QUICKSTART.ko.md", "RELEASE-0.2.0.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]:
+        for name in ["install.sh", "patch.sh", "doctor.sh", "helpers/airgap_config.py", "helpers/airgap_probe.py", "helpers/proxy_probe.py", "deploy/compose.yaml", "deploy/proxy-compose.yaml", "deploy/nginx-mcp.conf.example", "deploy/Dockerfile", "deploy/README-airgap.ko.md", "config/koda_mcp.example.json", "README.md", "README-airgap.ko.md", "QUICKSTART.ko.md", "RELEASE-0.2.0.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]:
             path = self.bundle / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture\n")
@@ -51,7 +51,8 @@ class AirgapArchiveTests(unittest.TestCase):
         (self.bundle / "source" / package.LOCK).write_text(lock)
         package.write_manifest(self.bundle / "wheelhouse", metadata / "WHEELS.sha256")
         package.write_manifest(self.bundle / "source", metadata / "SOURCE.sha256")
-        (metadata / "SBOM.cdx.json").write_text(json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "example"}]}))
+        for sbom in ("SBOM.cdx.json", "SBOM-proxy.cdx.json"):
+            (metadata / sbom).write_text(json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "example"}]}))
         config = json.dumps({"architecture": "amd64", "os": "linux", "config": {"User": "10001:10001"}}).encode()
         image_id = "sha256:" + hashlib.sha256(config).hexdigest()
         (self.bundle / "image").mkdir()
@@ -60,7 +61,15 @@ class AirgapArchiveTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 image.addfile(info, io.BytesIO(data))
-        self.release = {"version": "0.2.0", "image_tag": "koda-mcp-security:0.2.0", "image_file": "image/koda-mcp-security-0.2.0-amd64.tar", "bundle_name": self.bundle.name, "built_at": "2026-10-21T00:00:00+00:00", "git_head": "a" * 40, "source_tree_sha256": package.digest(metadata / "SOURCE.sha256"), "image_id": "sha256:" + "b" * 64, "image_config_sha256": image_id}
+        proxy_config = json.dumps({"architecture": "amd64", "os": "linux", "config": {}}).encode()
+        with tarfile.open(self.bundle / "image/koda-mcp-proxy-0.2.0-amd64.tar", "w") as image:
+            for name, data in [("config.json", proxy_config), ("manifest.json", json.dumps([{"Config": "config.json", "RepoTags": ["koda-mcp-proxy:0.2.0"], "Layers": []}]).encode())]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                image.addfile(info, io.BytesIO(data))
+        proxy = {"proxy_image_tag": "koda-mcp-proxy:0.2.0", "proxy_image_file": "image/koda-mcp-proxy-0.2.0-amd64.tar",
+                 "proxy_image_id": "sha256:" + "c" * 64, "proxy_image_config_sha256": "sha256:" + hashlib.sha256(proxy_config).hexdigest()}
+        self.release = {**proxy, "version": "0.2.0", "image_tag": "koda-mcp-security:0.2.0", "image_file": "image/koda-mcp-security-0.2.0-amd64.tar", "bundle_name": self.bundle.name, "built_at": "2026-10-21T00:00:00+00:00", "git_head": "a" * 40, "source_tree_sha256": package.digest(metadata / "SOURCE.sha256"), "image_id": "sha256:" + "b" * 64, "image_config_sha256": image_id}
         (metadata / "release.json").write_text(json.dumps(self.release))
         self.seal()
 
@@ -105,6 +114,13 @@ class AirgapArchiveTests(unittest.TestCase):
             self.assertIn(volume_name + ":/run/secrets:ro", server)
             self.assertFalse(any("koda_mcp.json:/run/secrets" in arg for arg in server))
             self.assertTrue(any(call.args[0] == ["docker", "volume", "rm", volume_name] for call in cleanup.call_args_list))
+
+    def test_proxy_image_identity_must_match_release(self):
+        self.release["proxy_image_config_sha256"] = "sha256:" + "d" * 64
+        (self.bundle / "metadata/release.json").write_text(json.dumps(self.release))
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "proxy image identity"):
+            verifier.validate_bundle(self.bundle)
 
     def test_tampered_file_is_rejected(self):
         (self.bundle / "README.md").write_text("tampered")

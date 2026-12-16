@@ -76,7 +76,31 @@ def run(*args: str, **kwargs: object) -> subprocess.CompletedProcess:
     return subprocess.run(args, check=True, **kwargs)
 
 
-def build(repo: Path, output: Path, wheelhouse: Path, image_override: str | None = None) -> Path:
+def save_image(tag: str, destination: Path, platform: str | None = None) -> str:
+    """docker save one tag and return its config digest from the archive itself."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    run("docker", "save", *(["--platform", platform] if platform else []), "--output", str(destination), tag)
+    with tarfile.open(destination, "r:") as saved:
+        manifest = json.load(saved.extractfile("manifest.json"))
+        if len(manifest) != 1 or tag not in manifest[0]["RepoTags"]:
+            raise ValueError(f"saved image manifest does not match {tag}")
+        return "sha256:" + hashlib.sha256(saved.extractfile(manifest[0]["Config"]).read()).hexdigest()
+
+
+def write_sbom(tag: str, destination: Path) -> None:
+    with destination.open("w") as stream, destination.with_suffix(".log").open("w") as log:
+        if shutil.which("syft"):
+            run("syft", tag, "--platform", "linux/amd64", "-o", "cyclonedx-json", stdout=stream, stderr=log)
+        else:
+            env = dict(os.environ, DOCKER_API_VERSION=os.environ.get("DOCKER_SBOM_API_VERSION", "1.44"))
+            run("docker", "sbom", tag, "--platform", "linux/amd64", "--format", "cyclonedx-json", stdout=stream, stderr=log, env=env)
+    sbom = json.loads(destination.read_text())
+    if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
+        raise ValueError(f"SBOM for {tag} is not a populated CycloneDX document")
+
+
+def build(repo: Path, output: Path, wheelhouse: Path, image_override: str | None = None,
+          proxy_source: str = "nginx:stable-alpine") -> Path:
     match = re.search(r'^version\s*=\s*"([^"\n]+)"', (repo / "pyproject.toml").read_text(), re.MULTILINE)
     if not match or not re.fullmatch(r"\d+\.\d+\.\d+(?:[a-zA-Z0-9.-]*)?", match[1]):
         raise ValueError("missing or invalid project version")
@@ -109,12 +133,12 @@ def build(repo: Path, output: Path, wheelhouse: Path, image_override: str | None
         (bundle / "QUICKSTART.ko.md").write_text("# 빠른 설치\n\n[반입 후 한 번에 설치하기](docs/AIRGAP-QUICKSTART.ko.md)를 따릅니다. 명령은 압축을 푼 번들 루트에서 실행합니다.\n", encoding="utf-8")
         (bundle / f"RELEASE-{version}.ko.md").write_text(f"# 릴리스 {version}\n\n[변경 내용과 검증 범위](docs/RELEASE-{version}.ko.md)를 확인합니다.\n", encoding="utf-8")
         copy_tree(repo / "docs", bundle / "docs")
-        for source_name, target_name in [("install_airgap.sh", "install.sh"), ("doctor_airgap.sh", "doctor.sh"), ("airgap_config.py", "helpers/airgap_config.py"), ("airgap_probe.py", "helpers/airgap_probe.py")]:
+        for source_name, target_name in [("install_airgap.sh", "install.sh"), ("patch_airgap.sh", "patch.sh"), ("doctor_airgap.sh", "doctor.sh"), ("airgap_config.py", "helpers/airgap_config.py"), ("airgap_probe.py", "helpers/airgap_probe.py"), ("proxy_probe.py", "helpers/proxy_probe.py")]:
             target = bundle / target_name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(repo / "scripts" / source_name, target)
         (bundle / "deploy").mkdir()
-        for name in ["compose.yaml", "nginx-mcp.conf.example", "Dockerfile", "README-airgap.ko.md"]:
+        for name in ["compose.yaml", "proxy-compose.yaml", "nginx-mcp.conf.example", "Dockerfile", "README-airgap.ko.md"]:
             shutil.copy2(repo / "deploy" / name, bundle / "deploy" / name)
         (bundle / "config").mkdir()
         shutil.copy2(repo / "deploy/koda_mcp.example.json", bundle / "config/koda_mcp.example.json")
@@ -134,25 +158,29 @@ def build(repo: Path, output: Path, wheelhouse: Path, image_override: str | None
         if info["Architecture"] != "amd64" or info["Config"]["User"] != "10001:10001":
             raise ValueError("image must be linux/amd64 and run as UID/GID 10001")
         image_file = f"image/koda-mcp-security-{version}-amd64.tar"
-        (bundle / "image").mkdir()
-        run("docker", "save", "--output", str(bundle / image_file), image_tag)
-        with tarfile.open(bundle / image_file, "r:") as saved:
-            manifest = json.load(saved.extractfile("manifest.json"))
-            if len(manifest) != 1 or image_tag not in manifest[0]["RepoTags"]:
-                raise ValueError("saved image manifest does not match selected image")
-            config_bytes = saved.extractfile(manifest[0]["Config"]).read()
-            image_config_sha256 = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
-        with (metadata / "SBOM.cdx.json").open("w") as stream, (metadata / "SBOM-generation.log").open("w") as log:
-            if shutil.which("syft"):
-                run("syft", image_tag, "--platform", "linux/amd64", "-o", "cyclonedx-json", stdout=stream, stderr=log)
-            else:
-                env = dict(os.environ, DOCKER_API_VERSION=os.environ.get("DOCKER_SBOM_API_VERSION", "1.44"))
-                run("docker", "sbom", image_tag, "--platform", "linux/amd64", "--format", "cyclonedx-json", stdout=stream, stderr=log, env=env)
-        sbom = json.loads((metadata / "SBOM.cdx.json").read_text())
-        if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
-            raise ValueError("SBOM is not a populated CycloneDX document")
+        image_config_sha256 = save_image(image_tag, bundle / image_file)
+        write_sbom(image_tag, metadata / "SBOM.cdx.json")
+        # The HTTPS proxy for PCs ships as a pinned, retagged image so loading it
+        # never moves an organization-wide nginx tag.
+        proxy_tag = f"koda-mcp-proxy:{version}"
+        run("docker", "tag", proxy_source, proxy_tag)
+        proxy_info = json.loads(run("docker", "image", "inspect", proxy_source, capture_output=True, text=True).stdout)[0]
+        if proxy_info["Architecture"] != "amd64" or proxy_info["Os"] != "linux":
+            raise ValueError("proxy image must be linux/amd64; pull it with --platform linux/amd64")
+        proxy_file = f"image/koda-mcp-proxy-{version}-amd64.tar"
+        source_repo = proxy_source.split("@")[0].rsplit(":", 1)[0]
+        # The retag adds its own RepoDigest; record the upstream one for provenance.
+        proxy_source_digest = next((d for d in proxy_info.get("RepoDigests", []) if d.split("@")[0].split("/")[-1] == source_repo.split("/")[-1]), proxy_source)
+        proxy_config_sha256 = save_image(proxy_tag, bundle / proxy_file, "linux/amd64")
+        # A single-platform save gets a new manifest digest on containerd stores;
+        # record the ID this exact archive produces when loaded.
+        run("docker", "load", "--input", str(bundle / proxy_file), stdout=subprocess.DEVNULL)
+        proxy_loaded_id = json.loads(run("docker", "image", "inspect", proxy_tag, capture_output=True, text=True).stdout)[0]["Id"]
+        write_sbom(proxy_tag, metadata / "SBOM-proxy.cdx.json")
         git_head = run("git", "-C", str(repo), "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
-        release = {"version": version, "image_tag": image_tag, "image_file": image_file, "bundle_name": bundle_name, "built_at": datetime.now(timezone.utc).isoformat(), "git_head": git_head, "source_tree_sha256": source_hash, "image_id": info["Id"], "image_config_sha256": image_config_sha256}
+        release = {"version": version, "image_tag": image_tag, "image_file": image_file, "bundle_name": bundle_name, "built_at": datetime.now(timezone.utc).isoformat(), "git_head": git_head, "source_tree_sha256": source_hash, "image_id": info["Id"], "image_config_sha256": image_config_sha256,
+                   "proxy_image_tag": proxy_tag, "proxy_image_file": proxy_file, "proxy_image_id": proxy_loaded_id,
+                   "proxy_image_config_sha256": proxy_config_sha256, "proxy_source_image": proxy_source_digest}
         (metadata / "release.json").write_text(json.dumps(release, indent=2) + "\n")
         write_manifest(bundle, metadata / "SHA256SUMS")
         temporary = output / f".{archive.name}.{os.getpid()}.tmp"
@@ -176,7 +204,8 @@ def main() -> None:
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
     try:
-        build(repo, (args.output or repo / "dist").resolve(), Path(os.environ.get("WHEELHOUSE_DIR", str(repo / "wheelhouse"))).resolve(), os.environ.get("KODA_MCP_IMAGE"))
+        build(repo, (args.output or repo / "dist").resolve(), Path(os.environ.get("WHEELHOUSE_DIR", str(repo / "wheelhouse"))).resolve(), os.environ.get("KODA_MCP_IMAGE"),
+              os.environ.get("KODA_PROXY_SOURCE_IMAGE", "nginx:stable-alpine"))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"air-gap build failed: {error}\n")
 

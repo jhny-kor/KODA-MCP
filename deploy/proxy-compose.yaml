@@ -1,0 +1,41 @@
+services:
+  koda-mcp-proxy:
+    image: ${KODA_PROXY_IMAGE:?Set KODA_PROXY_IMAGE}
+    platform: linux/amd64
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    ports:
+      - "${KODA_PROXY_PORT:-443}:443"
+    volumes:
+      - type: bind
+        source: ${KODA_PROXY_DIR:?Set KODA_PROXY_DIR}/nginx.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+      - type: bind
+        source: ${KODA_PROXY_DIR}/tls
+        target: /etc/nginx/tls
+        read_only: true
+    tmpfs:
+      - /var/cache/nginx:rw,nosuid,nodev,size=16m
+      - /var/run:rw,nosuid,nodev,size=1m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - edge
+      - koda
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  koda:
+    external: true
+    name: ${KODA_NETWORK:?Set KODA_NETWORK}

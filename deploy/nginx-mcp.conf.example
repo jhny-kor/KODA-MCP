@@ -3,7 +3,7 @@ log_format koda_mcp '$time_iso8601 $status $request_method $uri $request_length 
 # HTTPS entry for PCs and other hosts. Open WebUI keeps http://koda-mcp:8766/mcp.
 # Run this Nginx as a container attached to the KODA internal network (so
 # koda-mcp resolves) plus the network that publishes 443. KODA itself stays
-# internal-only.
+# internal-only. patch.sh renders and runs this file automatically.
 server {
     listen 443 ssl http2;
     server_name koda-mcp.internal.example;
@@ -12,17 +12,22 @@ server {
     ssl_certificate_key /etc/nginx/tls/koda-mcp.internal.example.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    access_log /var/log/nginx/koda-mcp.access.log koda_mcp;
+    access_log /dev/stdout koda_mcp;
 
     # Host is pinned here because the upstream Host is rewritten below.
     if ($host != "koda-mcp.internal.example") {
         return 421;
     }
 
+    # Docker DNS, re-resolved so a recreated KODA container is found again.
+    # Host Nginx instead: drop these two lines and use
+    # proxy_pass http://127.0.0.1:8766/mcp; only if that port is really published.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $koda_upstream koda-mcp:8766;
+
     location = /mcp {
         client_max_body_size 8m;
-        # Host Nginx only if 127.0.0.1:8766 is really published: http://127.0.0.1:8766/mcp
-        proxy_pass http://koda-mcp:8766/mcp;
+        proxy_pass http://$koda_upstream/mcp;
         proxy_http_version 1.1;
         proxy_request_buffering off;
         proxy_buffering off;

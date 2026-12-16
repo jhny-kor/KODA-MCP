@@ -91,7 +91,10 @@ def validate_bundle(bundle: Path) -> dict:
     datetime.fromisoformat(release["built_at"])
     if not re.fullmatch(r"[0-9a-f]{40,64}", release.get("git_head", "")):
         raise ValueError("invalid Git provenance")
-    required = ["install.sh", "doctor.sh", "helpers/airgap_config.py", "helpers/airgap_probe.py", "deploy/compose.yaml", "deploy/nginx-mcp.conf.example", "deploy/Dockerfile", "deploy/README-airgap.ko.md", "config/koda_mcp.example.json", "README.md", "README-airgap.ko.md", "QUICKSTART.ko.md", f"RELEASE-{version}.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "metadata/SOURCE.sha256", "metadata/WHEELS.sha256", "metadata/SBOM.cdx.json", f"metadata/{LOCK}", "source/pyproject.toml", expected_image]
+    expected_proxy = f"image/koda-mcp-proxy-{version}-amd64.tar"
+    if release.get("proxy_image_file") != expected_proxy or release.get("proxy_image_tag") != f"koda-mcp-proxy:{version}":
+        raise ValueError("proxy image metadata disagrees with release")
+    required = ["install.sh", "patch.sh", "doctor.sh", "helpers/airgap_config.py", "helpers/airgap_probe.py", "helpers/proxy_probe.py", "deploy/compose.yaml", "deploy/proxy-compose.yaml", "deploy/nginx-mcp.conf.example", "deploy/Dockerfile", "deploy/README-airgap.ko.md", "config/koda_mcp.example.json", "README.md", "README-airgap.ko.md", "QUICKSTART.ko.md", f"RELEASE-{version}.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", "metadata/SOURCE.sha256", "metadata/WHEELS.sha256", "metadata/SBOM.cdx.json", "metadata/SBOM-proxy.cdx.json", f"metadata/{LOCK}", "source/pyproject.toml", expected_image, expected_proxy]
     for name in required:
         if not (bundle / name).is_file():
             raise ValueError(f"missing required file: {name}")
@@ -104,9 +107,18 @@ def validate_bundle(bundle: Path) -> dict:
         raise ValueError("bundled lock copies disagree")
     verify_manifest(bundle / "wheelhouse", bundle / "metadata/WHEELS.sha256")
     validate_wheels(bundle / "wheelhouse", bundle / "metadata" / LOCK)
-    sbom = json.loads((bundle / "metadata/SBOM.cdx.json").read_text())
-    if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
-        raise ValueError("SBOM must be populated CycloneDX JSON")
+    for name in ("SBOM.cdx.json", "SBOM-proxy.cdx.json"):
+        sbom = json.loads((bundle / "metadata" / name).read_text())
+        if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components"):
+            raise ValueError("SBOM must be populated CycloneDX JSON")
+    with tarfile.open(bundle / expected_proxy, "r:") as image:
+        manifest = json.load(image.extractfile("manifest.json"))
+        if len(manifest) != 1 or release["proxy_image_tag"] not in manifest[0]["RepoTags"]:
+            raise ValueError("proxy image tag disagrees with release")
+        config_bytes = image.extractfile(safe_path(manifest[0]["Config"]).as_posix()).read()
+        config = json.loads(config_bytes)
+        if "sha256:" + hashlib.sha256(config_bytes).hexdigest() != release.get("proxy_image_config_sha256") or config.get("architecture") != "amd64" or config.get("os") != "linux":
+            raise ValueError("proxy image identity or architecture disagrees")
     with tarfile.open(bundle / expected_image, "r:") as image:
         manifest = json.load(image.extractfile("manifest.json"))
         if len(manifest) != 1 or release["image_tag"] not in manifest[0]["RepoTags"]:

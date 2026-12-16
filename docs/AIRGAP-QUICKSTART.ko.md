@@ -1,4 +1,4 @@
-# KODA MCP 0.3.0 폐쇄망 빠른 설치
+# KODA MCP 0.3.1 폐쇄망 빠른 설치
 
 대상은 **Linux amd64, Docker Engine·Docker Compose v2 설치 완료, 같은 Docker 호스트에서 실행 중인 Open WebUI**입니다. 일반 사용자 계정으로 시작하며 Docker 접근·파일 소유권 변경에 필요한 경우 sudo를 사용합니다. Open WebUI·LLM·Docker 설치 파일은 이 번들에 포함하지 않습니다.
 
@@ -6,19 +6,26 @@
 
 승인된 매체에서 아래 두 파일을 같은 디렉터리로 복사합니다. 별도로 전달받은 승인 해시와도 대조합니다. 같은 매체에 있는 체크섬 파일만으로 배포 출처가 인증되지는 않습니다.
 
-- `koda-mcp-security-0.3.0-linux-amd64.tar.gz`
-- `koda-mcp-security-0.3.0-linux-amd64.tar.gz.sha256`
+- `koda-mcp-security-0.3.1-linux-amd64.tar.gz`
+- `koda-mcp-security-0.3.1-linux-amd64.tar.gz.sha256`
 
 Linux 서버의 Bash에서 실행합니다.
 
 ```bash
-sha256sum -c koda-mcp-security-0.3.0-linux-amd64.tar.gz.sha256 && \
-  tar -xzf koda-mcp-security-0.3.0-linux-amd64.tar.gz && \
-  cd koda-mcp-security-0.3.0-linux-amd64 && \
+sha256sum -c koda-mcp-security-0.3.1-linux-amd64.tar.gz.sha256 && \
+  tar -xzf koda-mcp-security-0.3.1-linux-amd64.tar.gz && \
+  cd koda-mcp-security-0.3.1-linux-amd64 && \
   ./install.sh --persist-openwebui
 ```
 
 체크섬이 틀리면 설치하지 않습니다. 기존 릴리스 디렉터리에 덮어 풀지 말고 비어 있는 반입 디렉터리를 사용합니다.
+
+**이미 KODA를 쓰고 있고 PC에서도 호출하려면** `install.sh` 대신 `patch.sh` 하나로 끝냅니다. 기존 컨테이너·설정·토큰·Open WebUI URL(`http://koda-mcp:8766/mcp`)은 그대로 이어받고, HTTPS 프록시와 PC 토큰을 추가한 뒤 두 경로를 검증합니다. 자세한 내용은 [0.3.1 릴리스 안내](RELEASE-0.3.1.ko.md)를 봅니다.
+
+```bash
+./patch.sh --fqdn koda-mcp.corp.example \
+  --tls-cert /secure/koda-mcp.crt --tls-key /secure/koda-mcp.key
+```
 
 ## 2. 설치 질문에 입력
 

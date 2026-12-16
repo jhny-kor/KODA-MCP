@@ -90,6 +90,23 @@ class AirgapConfigTests(unittest.TestCase):
             self.assertEqual((folder / "token").stat().st_mode & 0o777, 0o600)
             self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
 
+    def test_pc_token_is_added_once_and_keeps_existing_tokens(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with mock.patch.object(os, "fchown"), mock.patch.object(os, "chown"):
+                helper.create_config(folder / "config", folder / "token", "https://webui", "koda-mcp:8766")
+                self.assertTrue(helper.add_token(folder / "config", "pc-user01", folder / "pc.txt", 0, 0))
+                self.assertFalse(helper.add_token(folder / "config", "pc-user01", folder / "pc.txt", 0, 0))
+                with self.assertRaisesRegex(ValueError, "another ID"):
+                    helper.add_token(folder / "config", "pc-user02", folder / "pc.txt", 0, 0)
+                with self.assertRaisesRegex(ValueError, "Token ID"):
+                    helper.add_token(folder / "config", "bad id", folder / "other.txt", 0, 0)
+            records = json.loads((folder / "config").read_text())["tokens"]
+            self.assertEqual([r["id"] for r in records], ["openwebui-service", "pc-user01"])
+            pc_digest = hashlib.sha256(helper.read_token(folder / "pc.txt").encode()).hexdigest()
+            self.assertEqual(records[1]["token_sha256"], pc_digest)
+            self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
+
     def test_metadata_rejects_traversal_and_executable_image_syntax(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.json"

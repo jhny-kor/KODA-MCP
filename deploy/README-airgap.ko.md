@@ -1,4 +1,4 @@
-# KODA MCP 0.3.0 폐쇄망 설치·연결·운영
+# KODA MCP 0.3.1 폐쇄망 설치·연결·운영
 
 2026-10-21 개정. 이전 반입·설치 중 확인된 설정 경로·권한, 이미지 태그, Docker 네트워크, Host·Origin·토큰과 Open WebUI 도구 표시 문제를 현재 설치 절차에 반영했습니다. 처음 설치할 때는 [빠른 설치](../docs/AIRGAP-QUICKSTART.ko.md)를 따릅니다. 구 압축본의 태그·해시·테스트 수는 이 릴리스에 사용하지 않습니다.
 
@@ -8,8 +8,8 @@
 
 | 파일 | 용도 |
 | --- | --- |
-| `koda-mcp-security-0.3.0-linux-amd64.tar.gz` | 이미지·설치기·진단기·Compose·문서·메타데이터 |
-| `koda-mcp-security-0.3.0-linux-amd64.tar.gz.sha256` | 압축본 수신 후 검증 |
+| `koda-mcp-security-0.3.1-linux-amd64.tar.gz` | 이미지·설치기·진단기·Compose·문서·메타데이터 |
+| `koda-mcp-security-0.3.1-linux-amd64.tar.gz.sha256` | 압축본 수신 후 검증 |
 | 번들 내 `metadata/SHA256SUMS` | 압축 해제 후 내부 파일 검증 |
 | 번들 내 SBOM·lock·wheel 해시·라이선스 고지 | 구성·출처 추적 |
 
@@ -29,9 +29,9 @@ docker compose version
 두 반입 파일을 새 디렉터리에 복사한 뒤 Bash에서 실행합니다. 기존에 풀어둔 번들 위에 압축을 덮어 풀지 않습니다.
 
 ```bash
-sha256sum -c koda-mcp-security-0.3.0-linux-amd64.tar.gz.sha256 && \
-  tar -xzf koda-mcp-security-0.3.0-linux-amd64.tar.gz && \
-  cd koda-mcp-security-0.3.0-linux-amd64 && \
+sha256sum -c koda-mcp-security-0.3.1-linux-amd64.tar.gz.sha256 && \
+  tar -xzf koda-mcp-security-0.3.1-linux-amd64.tar.gz && \
+  cd koda-mcp-security-0.3.1-linux-amd64 && \
   ./install.sh --persist-openwebui
 ```
 
@@ -69,7 +69,7 @@ docker ps --format 'table {{.Names}}\t{{.Label "com.docker.compose.project"}}\t{
 
 ### 2.2 설치 경로와 비밀값
 
-기본 설치 루트는 `$HOME/koda-mcp`입니다. 릴리스는 `releases/0.3.0-<UTC시각>-<PID>`로 분리하며 `current`는 검증을 통과한 릴리스를 가리킵니다. 실행 정보는 `state.json`에 기록합니다. 설치 디렉터리에는 운영 JSON·Compose·진단기·헬퍼·릴리스 메타데이터만 복사합니다. 이미지 tar·wheelhouse·소스 전체를 릴리스마다 복제하지 않습니다. 설치와 연결 검증이 성공하면 사용하지 않는 구 이미지와 이전 릴리스를 자동 정리합니다.
+기본 설치 루트는 `$HOME/koda-mcp`입니다. 릴리스는 `releases/0.3.1-<UTC시각>-<PID>`로 분리하며 `current`는 검증을 통과한 릴리스를 가리킵니다. 실행 정보는 `state.json`에 기록합니다. 설치 디렉터리에는 운영 JSON·Compose·진단기·헬퍼·릴리스 메타데이터만 복사합니다. 이미지 tar·wheelhouse·소스 전체를 릴리스마다 복제하지 않습니다. 설치와 연결 검증이 성공하면 사용하지 않는 구 이미지와 이전 릴리스를 자동 정리합니다.
 
 - 운영 JSON: `$HOME/koda-mcp/current/config/koda_mcp.json` (실제 경로는 해당 릴리스의 `config/koda_mcp.json`), 컨테이너 UID/GID `10001:10001`, mode `0400` regular file.
 - 신규 생성 원본 토큰: `$HOME/koda-mcp/client-token.txt`, 설치 사용자 소유 mode `0600`. 설치기는 값을 화면에 출력하지 않습니다.
@@ -112,6 +112,8 @@ networks:
 ### 3.2 선택: HTTPS 프록시 (개발자 PC·다른 호스트)
 
 개발자 PC·다른 호스트에서 호출하려면 `deploy/nginx-mcp.conf.example`을 실제 FQDN·내부 CA 인증서에 맞춰 적용합니다. PC는 `https://<KODA_FQDN>/mcp`, Open WebUI는 기존 `http://koda-mcp:8766/mcp`를 그대로 사용합니다. Nginx가 외부 Host를 FQDN으로 고정 검사(불일치 421)한 뒤 KODA로는 `Host: koda-mcp:8766`을 보내므로 `public_host`는 `koda-mcp:8766`을 유지합니다. FQDN만 쓰도록 `public_host`를 바꾸면 Open WebUI 직접 연결이 421로 실패합니다. 같은 호스트 직접 연결만 쓰면 Nginx·TLS 설정이 필요 없습니다.
+
+번들의 `patch.sh`가 아래 구성(이미지 적재, 설정 생성, 기동, 검증)을 자동으로 수행합니다. 수동으로 할 때만 다음을 참고합니다.
 
 예시는 Nginx를 **컨테이너로 실행**하고 KODA 내부 네트워크(설치기가 확인한 실제 이름)와 443을 게시하는 기존 네트워크에 함께 붙이는 구성입니다. KODA 컨테이너에는 일반 bridge를 추가하지 않으므로 KODA의 외부 통신 차단은 유지됩니다. `proxy_pass`의 `koda-mcp`는 Nginx 기동 시 한 번 해석되므로 KODA를 먼저 기동합니다. KODA 재생성 후 IP가 바뀌면 Nginx를 reload합니다.
 
@@ -310,7 +312,7 @@ pip download --require-hashes -r requirements-linux-amd64-py312.lock \
   --platform manylinux2014_x86_64 --platform any \
   --python-version 3.12 --implementation cp
 WHEELHOUSE_DIR="$PWD/wheelhouse" scripts/build_airgap.sh dist
-scripts/verify_airgap.sh dist/koda-mcp-security-0.3.0-linux-amd64.tar.gz
+scripts/verify_airgap.sh dist/koda-mcp-security-0.3.1-linux-amd64.tar.gz
 ```
 
-빌드는 `--network=none`으로 수행하고 이미지 아키텍처·실행 UID, 메타데이터·Compose, 내부 네트워크 외부 TCP/DNS 차단을 검증합니다. 검증 결과를 읽은 후 반입합니다. 최신 기능은 [릴리스 안내](../docs/RELEASE-0.3.0.ko.md)를 따릅니다. 공식 Open WebUI MCP·SSL·timeout 설명은 2026-10-21에 확인했으며 실제 설치 버전에 지원되는 설정을 적용합니다.
+빌드는 `--network=none`으로 수행하고 이미지 아키텍처·실행 UID, 메타데이터·Compose, 내부 네트워크 외부 TCP/DNS 차단을 검증합니다. 검증 결과를 읽은 후 반입합니다. 최신 기능은 [릴리스 안내](../docs/RELEASE-0.3.1.ko.md)를 따릅니다. 공식 Open WebUI MCP·SSL·timeout 설명은 2026-10-21에 확인했으며 실제 설치 버전에 지원되는 설정을 적용합니다.

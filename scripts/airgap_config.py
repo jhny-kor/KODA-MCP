@@ -95,6 +95,28 @@ def create_config(output: Path, token_path: Path, origin: str | None, host: str,
     write_private(output, (json.dumps(document, indent=2) + "\n").encode(), uid=10001, mode=0o400)
 
 
+def add_token(config: Path, token_id: str, token_path: Path, owner_uid: int, owner_gid: int) -> bool:
+    """Register one extra client token; reuse its raw file so re-runs are idempotent."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", token_id):
+        raise ValueError("Token ID must be 1-64 letters, digits, dot, underscore or hyphen")
+    if not token_path.exists():
+        write_private(token_path, (secrets.token_urlsafe(48) + "\n").encode())
+        os.chown(token_path, owner_uid, owner_gid)
+    digest = hashlib.sha256(read_token(token_path).encode()).hexdigest()
+    document = json.loads(config.read_text())
+    for record in document["tokens"]:
+        same_digest = secrets.compare_digest(record["token_sha256"], digest)
+        if record["id"] == token_id:
+            if same_digest and record["enabled"]:
+                return False
+            raise ValueError("Token ID already exists with a different or disabled token; choose another ID")
+        if same_digest:
+            raise ValueError("Token is already registered under another ID")
+    document["tokens"].append({"id": token_id, "token_sha256": digest, "enabled": True})
+    write_private(config, (json.dumps(document, indent=2) + "\n").encode(), uid=10001, mode=0o400)
+    return True
+
+
 def release_metadata(path: Path) -> dict:
     document = json.loads(path.read_text())
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", document.get("version", "")):
@@ -433,6 +455,12 @@ def main() -> None:
     create.add_argument("--existing", type=Path)
     create.add_argument("--owner-uid", type=int, default=0)
     create.add_argument("--owner-gid", type=int, default=0)
+    token = commands.add_parser("add-token")
+    token.add_argument("--config", type=Path, required=True)
+    token.add_argument("--id", required=True)
+    token.add_argument("--token", type=Path, required=True)
+    token.add_argument("--owner-uid", type=int, required=True)
+    token.add_argument("--owner-gid", type=int, required=True)
     validate = commands.add_parser("validate")
     validate.add_argument("path", type=Path)
     validate.add_argument("--token", type=Path)
@@ -467,6 +495,8 @@ def main() -> None:
         print(doc["image_file"])
     elif args.command == "create":
         create_config(args.output, args.token, args.origin, args.host, args.existing, args.owner_uid, args.owner_gid)
+    elif args.command == "add-token":
+        print("changed" if add_token(args.config, args.id, args.token, args.owner_uid, args.owner_gid) else "unchanged")
     elif args.command == "validate":
         from koda_mcp.server import load_config
         config = load_config(args.path)
