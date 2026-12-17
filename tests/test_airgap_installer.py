@@ -107,6 +107,23 @@ class AirgapConfigTests(unittest.TestCase):
             self.assertEqual(records[1]["token_sha256"], pc_digest)
             self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
 
+    def test_openwebui_keys_setting_is_validated_idempotent_and_kept_on_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with mock.patch.object(os, "fchown"), mock.patch.object(os, "chown"):
+                helper.create_config(folder / "config", folder / "token", "https://webui", "koda-mcp:8766")
+                self.assertTrue(helper.set_openwebui_keys(folder / "config", "http://open-webui:8080/", ["admin", "user"]))
+                self.assertFalse(helper.set_openwebui_keys(folder / "config", "http://open-webui:8080", ["admin", "user"]))
+                self.assertTrue(helper.set_openwebui_keys(folder / "config", "http://open-webui:8080", ["admin"]))
+                for url, roles in (("http://open-webui:8080/api", ["user"]), ("http://open-webui:8080", ["pending"])):
+                    with self.assertRaises(ValueError):
+                        helper.set_openwebui_keys(folder / "config", url, roles)
+                helper.create_config(folder / "upgraded", folder / "token", None, "", existing=folder / "config")
+            for name in ("config", "upgraded"):
+                document = json.loads((folder / name).read_text())
+                self.assertEqual(document["openwebui_api_keys"], {"url": "http://open-webui:8080", "allowed_roles": ["admin"]})
+            self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
+
     def test_metadata_rejects_traversal_and_executable_image_syntax(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.json"

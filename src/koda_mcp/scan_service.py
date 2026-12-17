@@ -49,7 +49,7 @@ from .contracts import (
 from .evidence import evidence_fields
 from .standard_catalog_data import STANDARD_ORDER, STANDARD_REFERENCES
 
-MCP_SERVER_VERSION = "0.3.1"
+MCP_SERVER_VERSION = "0.3.2"
 MCP_SDK_VERSION = "2.0.0"
 # The vendored core includes local accuracy and performance fixes; the tree
 # hash below identifies the exact shipped sources rather than upstream alone.

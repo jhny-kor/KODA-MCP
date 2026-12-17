@@ -12,9 +12,9 @@
 
 확대·검색·단계별 보기가 가능한 대화형 버전은 [`docs/koda-mcp-flow.html`](docs/koda-mcp-flow.html)이며, 원본 명세는 [`docs/koda-mcp-flow.workflow.json`](docs/koda-mcp-flow.workflow.json)입니다.
 
-## Quick Start (0.3.1)
+## Quick Start (0.3.2)
 
-폐쇄망 반입·설치는 [한 번에 설치하기](docs/AIRGAP-QUICKSTART.ko.md)를 먼저 따릅니다. 승인된 매체에는 **`koda-mcp-security-0.3.1-linux-amd64.tar.gz`와 같은 이름의 `.sha256` 두 파일**을 옮깁니다. Linux amd64 Docker 호스트에서 체크섬 검증·압축 해제 후 다음을 실행합니다.
+폐쇄망 반입·설치는 [한 번에 설치하기](docs/AIRGAP-QUICKSTART.ko.md)를 먼저 따릅니다. 승인된 매체에는 **`koda-mcp-security-0.3.2-linux-amd64.tar.gz`와 같은 이름의 `.sha256` 두 파일**을 옮깁니다. Linux amd64 Docker 호스트에서 체크섬 검증·압축 해제 후 다음을 실행합니다.
 
 ```bash
 ./install.sh --persist-openwebui
@@ -22,11 +22,11 @@
 
 설치기는 이미지 적재, 설정 생성·권한 검증, KODA 기동, 내부 health와 MCP 인증·다섯 도구 호출 점검을 수행합니다. 실제 Open WebUI HTTPS Origin과 컨테이너명을 입력합니다. `--persist-openwebui`는 기존 Compose를 확인해 공유 내부 네트워크용 추가 override를 만들고 **Open WebUI 서비스만 재생성**하는 옵션입니다. Compose 원본을 확인할 수 없으면 수동 반영이 필요한 상태로 남습니다. 이후 Open WebUI 재배포에는 생성된 `openwebui-compose.sh` 실행기를 사용합니다. Docker·Open WebUI·LLM은 미리 설치되어 있어야 하며, 관리자 화면의 MCP 등록·권한 부여와 실제 모델 호출 확인은 마지막에 수행합니다.
 
-기본 설치 위치는 `$HOME/koda-mcp/releases/0.3.1-<UTC시각>-<PID>`, 운영 설정은 각 릴리스의 `config/koda_mcp.json`입니다. raw token은 번들에 포함하지 않고 서버 설정에는 SHA-256 digest만 저장합니다. 실제 JSON은 UID `10001:10001`, mode `0400` regular file이며 설치기가 이 조건을 검증합니다. 기존 사용자 계정의 UID를 변경하지 않습니다.
+기본 설치 위치는 `$HOME/koda-mcp/releases/0.3.2-<UTC시각>-<PID>`, 운영 설정은 각 릴리스의 `config/koda_mcp.json`입니다. raw token은 번들에 포함하지 않고 서버 설정에는 SHA-256 digest만 저장합니다. 실제 JSON은 UID `10001:10001`, mode `0400` regular file이며 설치기가 이 조건을 검증합니다. 기존 사용자 계정의 UID를 변경하지 않습니다.
 
 설치·연결 검증이 성공하면 사용하지 않는 구 KODA 이미지·이전 릴리스·임시 복구 파일을 자동 정리합니다. 설치 경로에는 운영 파일만 복사하며 이미지 tar·wheelhouse·소스를 중복 보관하지 않습니다. 다른 컨테이너가 참조하는 자원은 보호하며 결과는 설치 루트의 `cleanup-result.json`에 남깁니다.
 
-전체 빌드·설치·업그레이드·장애 조치는 [폐쇄망 운영 문서](deploy/README-airgap.ko.md), 기능 변경은 [0.3.1 릴리스 안내](docs/RELEASE-0.3.1.ko.md)를 따릅니다.
+전체 빌드·설치·업그레이드·장애 조치는 [폐쇄망 운영 문서](deploy/README-airgap.ko.md), 기능 변경은 [0.3.2 릴리스 안내](docs/RELEASE-0.3.2.ko.md)를 따릅니다.
 
 ### 연결망에서 번들 만들기
 
@@ -38,7 +38,7 @@ pip download --require-hashes -r requirements-linux-amd64-py312.lock \
   --platform manylinux2014_x86_64 --platform any \
   --python-version 3.12 --implementation cp
 WHEELHOUSE_DIR="$PWD/wheelhouse" scripts/build_airgap.sh dist
-scripts/verify_airgap.sh dist/koda-mcp-security-0.3.1-linux-amd64.tar.gz
+scripts/verify_airgap.sh dist/koda-mcp-security-0.3.2-linux-amd64.tar.gz
 ```
 
 번들은 사전 빌드한 이미지, 설치·진단 스크립트, Compose·Nginx 예시, 문서, lock·wheel 해시, SBOM, 라이선스 고지와 내부 `SHA256SUMS`를 포함합니다. 폐쇄망에서는 저장소 복제·이미지 빌드·pip 설치·registry 접근이 필요 없습니다. 서버 실행 중 외부 통신 차단은 내부 Docker 네트워크와 운영망 정책으로 유지합니다.

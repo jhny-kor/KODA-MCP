@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import http.client
 import hmac
 import json
 import os
@@ -8,8 +10,10 @@ import re
 import stat
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from importlib.resources import files as package_files
 from pathlib import Path
@@ -59,6 +63,11 @@ MAX_LOGGED_RESPONSE_BYTES = 16 * MAX_RESULT_BYTES
 # the structured result and the equivalent JSON text fallback count on wire.
 MAX_REPORT_WIRE_BYTES = 20 * 1024 * 1024 - 64 * 1024
 _TOKEN_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# Open WebUI personal API keys are "sk-" plus a hex UUID; the bound keeps
+# arbitrary bearer strings from reaching the identity lookup.
+_OPENWEBUI_KEY = re.compile(r"^sk-[A-Za-z0-9_-]{16,256}$")
+_OPENWEBUI_USER_ID = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
+_OPENWEBUI_ROLES = frozenset({"admin", "user"})
 
 
 @dataclass(frozen=True)
@@ -69,10 +78,17 @@ class TokenRecord:
 
 
 @dataclass(frozen=True)
+class OpenWebUIKeyConfig:
+    url: str
+    allowed_roles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class AuthConfig:
     public_host: str
     allowed_origins: tuple[str, ...]
     tokens: tuple[TokenRecord, ...]
+    openwebui_api_keys: OpenWebUIKeyConfig | None = None
 
 
 def _is_exact_https_origin(value: str) -> bool:
@@ -92,6 +108,38 @@ def _is_exact_https_origin(value: str) -> bool:
         and not parsed.fragment
         and "*" not in value
     )
+
+
+def _openwebui_key_config(document: Any) -> OpenWebUIKeyConfig:
+    if not isinstance(document, dict) or set(document) != {"url", "allowed_roles"}:
+        raise RuntimeError("KODA MCP openwebui_api_keys must contain url and allowed_roles")
+    url, roles = document["url"], document["allowed_roles"]
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        port_ok = parsed is not None and (parsed.port is None or parsed.port > 0)
+    except ValueError:
+        parsed, port_ok = None, False
+    if (
+        parsed is None
+        or not port_ok
+        or not url.isascii()
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("KODA MCP openwebui_api_keys.url must be an http(s) origin without path")
+    if (
+        not isinstance(roles, list)
+        or not roles
+        or len(set(roles)) != len(roles)
+        or any(role not in _OPENWEBUI_ROLES for role in roles)
+    ):
+        raise RuntimeError("KODA MCP openwebui_api_keys.allowed_roles must be unique values of admin, user")
+    return OpenWebUIKeyConfig(url.rstrip("/"), tuple(roles))
 
 
 def load_config(path: Path = DEFAULT_CONFIG_PATH) -> AuthConfig:
@@ -122,7 +170,12 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> AuthConfig:
         raise RuntimeError("KODA MCP auth configuration is invalid") from exc
     if not isinstance(document, dict):
         raise RuntimeError("KODA MCP auth configuration must be an object")
-    if set(document) != {"public_host", "allowed_origins", "tokens"}:
+    if not {"public_host", "allowed_origins", "tokens"} <= set(document) <= {
+        "public_host",
+        "allowed_origins",
+        "tokens",
+        "openwebui_api_keys",
+    }:
         raise RuntimeError("KODA MCP auth configuration has unknown fields")
 
     public_host = document.get("public_host")
@@ -172,7 +225,8 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> AuthConfig:
         records.append(TokenRecord(token_id, token_sha256, enabled))
     if not records or not any(record.enabled for record in records):
         raise RuntimeError("KODA MCP requires at least one enabled token")
-    return AuthConfig(public_host, tuple(allowed_origins), tuple(records))
+    openwebui = _openwebui_key_config(document["openwebui_api_keys"]) if "openwebui_api_keys" in document else None
+    return AuthConfig(public_host, tuple(allowed_origins), tuple(records), openwebui)
 
 
 def _header_values(scope: dict[str, Any], name: bytes) -> list[bytes]:
@@ -201,6 +255,102 @@ def _match_token(config: AuthConfig, token: str | None) -> str | None:
         if token is not None and equal and record.enabled:
             matched = record.token_id
     return matched
+
+
+class IdentityProviderUnavailable(Exception):
+    """Open WebUI could not give a definite answer; callers fail closed."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect would re-send the user's key to wherever Location points.
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENWEBUI_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+class OpenWebUIKeyVerifier:
+    """Maps a personal Open WebUI API key (sk-...) to its Open WebUI user."""
+
+    # ponytail: per-process LRU cache; a revoked or demoted key keeps working for
+    # at most POSITIVE_TTL seconds. Lookups beyond MAX_WAITING are refused, so a
+    # flood of random keys cannot queue up behind Open WebUI.
+    POSITIVE_TTL = 60.0
+    NEGATIVE_TTL = 10.0
+    MAX_ENTRIES = 4096
+    MAX_WAITING = 32
+    TIMEOUT = 5.0
+    MAX_RESPONSE_BYTES = 1024 * 1024
+
+    def __init__(self, config: OpenWebUIKeyConfig) -> None:
+        self.config = config
+        self._cache: OrderedDict[str, tuple[float, str | None]] = OrderedDict()
+        self._lookups = asyncio.Semaphore(4)
+        self._waiting = 0
+
+    async def identify(self, key: str) -> str | None:
+        digest = hashlib.sha256(key.encode("ascii")).hexdigest()
+        cached = self._cache.get(digest)
+        if cached is not None and cached[0] > time.monotonic():
+            self._cache.move_to_end(digest)
+            return cached[1]
+        if self._waiting >= self.MAX_WAITING:
+            raise IdentityProviderUnavailable()
+        self._waiting += 1
+        try:
+            async with self._lookups:
+                identity = await asyncio.to_thread(self._lookup, key)
+        finally:
+            self._waiting -= 1
+        ttl = self.POSITIVE_TTL if identity is not None else self.NEGATIVE_TTL
+        self._cache[digest] = (time.monotonic() + ttl, identity)
+        self._cache.move_to_end(digest)
+        while len(self._cache) > self.MAX_ENTRIES:
+            self._cache.popitem(last=False)
+        return identity
+
+    def _get(self, path: str, key: str) -> tuple[int, dict[str, Any] | None]:
+        request = urllib.request.Request(
+            self.config.url + path,
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        )
+        try:
+            with _OPENWEBUI_OPENER.open(request, timeout=self.TIMEOUT) as response:
+                status, raw = response.status, response.read(self.MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return exc.code, None
+        except (OSError, ValueError, http.client.HTTPException):
+            raise IdentityProviderUnavailable() from None
+        try:
+            document = json.loads(raw) if len(raw) <= self.MAX_RESPONSE_BYTES else None
+        except (UnicodeError, json.JSONDecodeError):
+            document = None
+        if not isinstance(document, dict):
+            raise IdentityProviderUnavailable()
+        return status, document
+
+    def _lookup(self, key: str) -> str | None:
+        # The response echoes the key back in "token": only id and role are read.
+        status, document = self._get("/api/v1/auths/", key)
+        if status == 403:
+            # Open WebUI 0.12+ reserves /auths/ for browser sessions; an API key
+            # reads its own account here instead. Pending users get 401, and 403
+            # also when the admin turned off user status (users.enable_status).
+            status, document = self._get("/api/v1/users/user/status", key)
+            if status in {401, 403, 404}:
+                return None
+        elif status == 401:
+            return None
+        if status != 200 or document is None:
+            raise IdentityProviderUnavailable()
+        user_id, role = document.get("id"), document.get("role")
+        if not isinstance(user_id, str) or not _OPENWEBUI_USER_ID.fullmatch(user_id):
+            raise IdentityProviderUnavailable()
+        if role not in self.config.allowed_roles:
+            return None
+        return "openwebui:" + user_id
 
 
 def _json_bytes(document: dict[str, Any]) -> bytes:
@@ -352,6 +502,7 @@ class _AuthenticatedApp:
     def __init__(self, inner: Any, config: AuthConfig) -> None:
         self.inner = inner
         self.config = config
+        self.openwebui = OpenWebUIKeyVerifier(config.openwebui_api_keys) if config.openwebui_api_keys else None
 
     async def __call__(self, scope: dict[str, Any], receive: Callable[..., Awaitable[dict[str, Any]]], send: Callable[..., Awaitable[None]]) -> None:
         if scope.get("type") != "http":
@@ -386,6 +537,12 @@ class _AuthenticatedApp:
 
         token = _bearer_token(scope)
         token_id = _match_token(self.config, token)
+        if token_id is None and token is not None and self.openwebui is not None and _OPENWEBUI_KEY.fullmatch(token):
+            try:
+                token_id = await self.openwebui.identify(token)
+            except IdentityProviderUnavailable:
+                await _send_json(send, 503, {"error": "identity_provider_unavailable"})
+                return
         if token_id is None:
             await _send_json(
                 send,

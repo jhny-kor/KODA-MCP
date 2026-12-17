@@ -13,6 +13,8 @@ KEY=""
 CA=""
 PORT=443
 PC_ID=pc-client
+OPENWEBUI_URL=""
+OPENWEBUI_ROLES=admin,user
 INSTALL_ARGS=()
 usage() {
     cat <<'EOF'
@@ -23,6 +25,9 @@ Usage: ./patch.sh --fqdn NAME --tls-cert FILE --tls-key FILE [options] [install.
   --ca-file FILE        CA bundle used to verify the proxy (default: --tls-cert)
   --https-port PORT     Host port for the proxy (default: 443)
   --pc-token-id ID      PC client token ID (default: pc-client); re-run with a new ID for more users
+  --openwebui-url URL   Also accept each user's Open WebUI API key (sk-...); KODA asks
+                        Open WebUI at URL who owns it, e.g. http://open-webui:8080
+  --openwebui-roles R   Open WebUI roles allowed with API keys (default: admin,user)
   --install-dir PATH    Installation root (default: $HOME/koda-mcp)
   --project NAME        KODA Compose project (default: koda-mcp)
 Other options are passed to install.sh, for example --persist-openwebui or
@@ -39,6 +44,8 @@ while [ "$#" -gt 0 ]; do
         --ca-file) need_value "$@"; CA="$2"; shift 2 ;;
         --https-port) need_value "$@"; PORT="$2"; shift 2 ;;
         --pc-token-id) need_value "$@"; PC_ID="$2"; shift 2 ;;
+        --openwebui-url) need_value "$@"; OPENWEBUI_URL="$2"; shift 2 ;;
+        --openwebui-roles) need_value "$@"; OPENWEBUI_ROLES="$2"; shift 2 ;;
         --install-dir) need_value "$@"; INSTALL_DIR="$2"; shift 2 ;;
         --project) need_value "$@"; PROJECT="$2"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
@@ -50,6 +57,8 @@ done
 [[ "$FQDN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || fail "Invalid --fqdn"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "Invalid --https-port"
 [[ "$PC_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail "Invalid --pc-token-id"
+[ -z "$OPENWEBUI_URL" ] || [[ "$OPENWEBUI_URL" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] || fail "Invalid --openwebui-url (use http://CONTAINER:PORT)"
+[[ "$OPENWEBUI_ROLES" =~ ^(admin|user|admin,user|user,admin)$ ]] || fail "Invalid --openwebui-roles (admin, user or admin,user)"
 [ -n "$CA" ] || CA="$CERT"
 for file in "$CERT" "$KEY" "$CA"; do [ -f "$file" ] && [ ! -L "$file" ] || fail "Not a regular file: $file"; done
 absolute() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")"; }
@@ -80,6 +89,20 @@ printf '%s\n' "[2/4] PC token: $PC_ID"
 CHANGED="$(py -v "$INSTALL_DIR:/install" -v "$BUNDLE_DIR/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_config.py add-token \
     --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --id "$PC_ID" --token "/install/pc-tokens/$PC_ID.txt" \
     --owner-uid "$(id -u)" --owner-gid "$(id -g)")"
+if [ -n "$OPENWEBUI_URL" ]; then
+    # KODA must reach Open WebUI on its own network; its public /api/config proves the URL.
+    "${DOCKER[@]}" run --rm --pull never --platform linux/amd64 --network "$NETWORK" --user 10001:10001 --entrypoint python "$IMAGE" -c '
+import json,sys,urllib.request
+o=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:d=json.load(o.open(sys.argv[1].rstrip("/")+"/api/config",timeout=10))
+except Exception as e:sys.exit("Cannot read Open WebUI /api/config from the KODA network: %s"%e)
+if not isinstance(d,dict) or "version" not in d:sys.exit("Not an Open WebUI /api/config answer")
+print("      Open WebUI version: %s"%d["version"])' "$OPENWEBUI_URL" || fail "Open WebUI URL check failed: $OPENWEBUI_URL"
+    KEYS="$(py -v "$INSTALL_DIR:/install" -v "$BUNDLE_DIR/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_config.py set-openwebui-keys \
+        --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --url "$OPENWEBUI_URL" --roles "$OPENWEBUI_ROLES")"
+    [ "$KEYS" = unchanged ] || CHANGED=changed
+    printf '%s\n' "      Open WebUI API keys: $OPENWEBUI_URL (roles: $OPENWEBUI_ROLES)"
+fi
 CID="$("${DOCKER[@]}" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter 'label=com.docker.compose.service=koda-mcp')"
 [ -n "$CID" ] && [[ "$CID" != *$'\n'* ]] || fail "Running KODA container not found"
 if [ "$CHANGED" = changed ]; then
@@ -87,7 +110,7 @@ if [ "$CHANGED" = changed ]; then
     "${DOCKER[@]}" restart "$CID" >/dev/null
     for attempt in $(seq 1 45); do
         [ "$("${DOCKER[@]}" inspect --format '{{.State.Health.Status}}' "$CID")" = healthy ] && break
-        [ "$attempt" -lt 45 ] || fail "KODA did not become healthy after adding the PC token"
+        [ "$attempt" -lt 45 ] || fail "KODA did not become healthy after the token/API key settings changed"
         sleep 2
     done
 fi
@@ -141,3 +164,5 @@ PCs must trust the CA that issued the certificate and resolve $FQDN to this serv
 Example PC MCP client config:
   {"mcpServers":{"koda":{"type":"http","url":"$URL","headers":{"Authorization":"Bearer <PC token>"}}}}
 EOF
+[ -z "$OPENWEBUI_URL" ] || printf '%s\n' "Open WebUI users may use their own API key (Settings > Account > API keys) as <PC token>." \
+    "Open WebUI must allow API keys (Admin > Settings > General) and, for non-admins, the API Keys permission."

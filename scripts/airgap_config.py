@@ -117,6 +117,22 @@ def add_token(config: Path, token_id: str, token_path: Path, owner_uid: int, own
     return True
 
 
+def set_openwebui_keys(config: Path, url: str, roles: list[str]) -> bool:
+    """Let personal Open WebUI API keys (sk-...) authenticate; KODA asks Open WebUI who owns each key."""
+    from koda_mcp.server import _openwebui_key_config  # validated exactly as the server will load it
+    try:
+        settings = _openwebui_key_config({"url": url, "allowed_roles": roles})
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from None
+    wanted = {"url": settings.url, "allowed_roles": list(settings.allowed_roles)}
+    document = json.loads(config.read_text())
+    if document.get("openwebui_api_keys") == wanted:
+        return False
+    document["openwebui_api_keys"] = wanted
+    write_private(config, (json.dumps(document, indent=2) + "\n").encode(), uid=10001, mode=0o400)
+    return True
+
+
 def release_metadata(path: Path) -> dict:
     document = json.loads(path.read_text())
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", document.get("version", "")):
@@ -461,6 +477,10 @@ def main() -> None:
     token.add_argument("--token", type=Path, required=True)
     token.add_argument("--owner-uid", type=int, required=True)
     token.add_argument("--owner-gid", type=int, required=True)
+    keys = commands.add_parser("set-openwebui-keys")
+    keys.add_argument("--config", type=Path, required=True)
+    keys.add_argument("--url", required=True)
+    keys.add_argument("--roles", default="admin,user")
     validate = commands.add_parser("validate")
     validate.add_argument("path", type=Path)
     validate.add_argument("--token", type=Path)
@@ -497,6 +517,8 @@ def main() -> None:
         create_config(args.output, args.token, args.origin, args.host, args.existing, args.owner_uid, args.owner_gid)
     elif args.command == "add-token":
         print("changed" if add_token(args.config, args.id, args.token, args.owner_uid, args.owner_gid) else "unchanged")
+    elif args.command == "set-openwebui-keys":
+        print("changed" if set_openwebui_keys(args.config, args.url, args.roles.split(",")) else "unchanged")
     elif args.command == "validate":
         from koda_mcp.server import load_config
         config = load_config(args.path)
