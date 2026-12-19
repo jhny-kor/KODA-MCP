@@ -66,6 +66,9 @@ _TOKEN_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # Open WebUI personal API keys are "sk-" plus a hex UUID; the bound keeps
 # arbitrary bearer strings from reaching the identity lookup.
 _OPENWEBUI_KEY = re.compile(r"^sk-[A-Za-z0-9_-]{16,256}$")
+# Open WebUI login sessions are HS256 JWTs; its "Session" tool-server auth
+# forwards the signed-in user's one as the bearer.
+_OPENWEBUI_SESSION = re.compile(r"^eyJ[A-Za-z0-9_-]{8,1024}\.eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{16,1024}$")
 _OPENWEBUI_USER_ID = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
 _OPENWEBUI_ROLES = frozenset({"admin", "user"})
 
@@ -271,7 +274,7 @@ _OPENWEBUI_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}),
 
 
 class OpenWebUIKeyVerifier:
-    """Maps a personal Open WebUI API key (sk-...) to its Open WebUI user."""
+    """Maps an Open WebUI API key (sk-...) or login session (JWT) to its Open WebUI user."""
 
     # ponytail: per-process LRU cache; a revoked or demoted key keeps working for
     # at most POSITIVE_TTL seconds. Lookups beyond MAX_WAITING are refused, so a
@@ -333,6 +336,7 @@ class OpenWebUIKeyVerifier:
 
     def _lookup(self, key: str) -> str | None:
         # The response echoes the key back in "token": only id and role are read.
+        # A session JWT is answered here directly; expired or revoked ones get 401.
         status, document = self._get("/api/v1/auths/", key)
         if status == 403:
             # Open WebUI 0.12+ reserves /auths/ for browser sessions; an API key
@@ -537,7 +541,9 @@ class _AuthenticatedApp:
 
         token = _bearer_token(scope)
         token_id = _match_token(self.config, token)
-        if token_id is None and token is not None and self.openwebui is not None and _OPENWEBUI_KEY.fullmatch(token):
+        if token_id is None and token is not None and self.openwebui is not None and (
+            _OPENWEBUI_KEY.fullmatch(token) or _OPENWEBUI_SESSION.fullmatch(token)
+        ):
             try:
                 token_id = await self.openwebui.identify(token)
             except IdentityProviderUnavailable:

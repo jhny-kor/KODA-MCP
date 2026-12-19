@@ -117,6 +117,27 @@ def add_token(config: Path, token_id: str, token_path: Path, owner_uid: int, own
     return True
 
 
+def remove_token(config: Path, token_id: str, keep: Path | None = None) -> bool:
+    """Drop one extra client token (e.g. the shared PC token once PCs use Open WebUI keys)."""
+    if token_id == "openwebui-service":
+        raise ValueError("The Open WebUI service token cannot be removed here")
+    document = json.loads(config.read_text())
+    if "openwebui_api_keys" not in document:
+        raise ValueError("Enable Open WebUI API keys before removing a PC token")
+    kept = [record for record in document["tokens"] if record["id"] != token_id]
+    if len(kept) == len(document["tokens"]):
+        return False
+    if keep is not None:
+        digest = hashlib.sha256(read_token(keep).encode()).hexdigest()
+        if any(secrets.compare_digest(record["token_sha256"], digest) for record in document["tokens"] if record["id"] == token_id):
+            raise ValueError("This token is the Open WebUI service token; refusing to remove it")
+    if not any(record.get("enabled") for record in kept):
+        raise ValueError("Removing this token would leave no enabled token")
+    document["tokens"] = kept
+    write_private(config, (json.dumps(document, indent=2) + "\n").encode(), uid=10001, mode=0o400)
+    return True
+
+
 def set_openwebui_keys(config: Path, url: str, roles: list[str]) -> bool:
     """Let personal Open WebUI API keys (sk-...) authenticate; KODA asks Open WebUI who owns each key."""
     from koda_mcp.server import _openwebui_key_config  # validated exactly as the server will load it
@@ -477,6 +498,10 @@ def main() -> None:
     token.add_argument("--token", type=Path, required=True)
     token.add_argument("--owner-uid", type=int, required=True)
     token.add_argument("--owner-gid", type=int, required=True)
+    remove = commands.add_parser("remove-token")
+    remove.add_argument("--config", type=Path, required=True)
+    remove.add_argument("--id", required=True)
+    remove.add_argument("--keep", type=Path)
     keys = commands.add_parser("set-openwebui-keys")
     keys.add_argument("--config", type=Path, required=True)
     keys.add_argument("--url", required=True)
@@ -517,6 +542,8 @@ def main() -> None:
         create_config(args.output, args.token, args.origin, args.host, args.existing, args.owner_uid, args.owner_gid)
     elif args.command == "add-token":
         print("changed" if add_token(args.config, args.id, args.token, args.owner_uid, args.owner_gid) else "unchanged")
+    elif args.command == "remove-token":
+        print("changed" if remove_token(args.config, args.id, args.keep) else "unchanged")
     elif args.command == "set-openwebui-keys":
         print("changed" if set_openwebui_keys(args.config, args.url, args.roles.split(",")) else "unchanged")
     elif args.command == "validate":

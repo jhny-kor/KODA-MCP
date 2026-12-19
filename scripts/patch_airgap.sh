@@ -15,6 +15,7 @@ PORT=443
 PC_ID=pc-client
 OPENWEBUI_URL=""
 OPENWEBUI_ROLES=admin,user
+REMOVE_PC=0
 INSTALL_ARGS=()
 usage() {
     cat <<'EOF'
@@ -25,9 +26,12 @@ Usage: ./patch.sh --fqdn NAME --tls-cert FILE --tls-key FILE [options] [install.
   --ca-file FILE        CA bundle used to verify the proxy (default: --tls-cert)
   --https-port PORT     Host port for the proxy (default: 443)
   --pc-token-id ID      PC client token ID (default: pc-client); re-run with a new ID for more users
-  --openwebui-url URL   Also accept each user's Open WebUI API key (sk-...); KODA asks
+  --remove-pc-token     Remove the shared PC token --pc-token-id (needs --openwebui-url);
+                        PCs then use only their own Open WebUI API keys
+  --openwebui-url URL   Also accept each user's Open WebUI API key (sk-...) and login
+                        session (Open WebUI "Session" auth); KODA asks
                         Open WebUI at URL who owns it, e.g. http://open-webui:8080
-  --openwebui-roles R   Open WebUI roles allowed with API keys (default: admin,user)
+  --openwebui-roles R   Open WebUI roles allowed with API keys and sessions (default: admin,user)
   --install-dir PATH    Installation root (default: $HOME/koda-mcp)
   --project NAME        KODA Compose project (default: koda-mcp)
 Other options are passed to install.sh, for example --persist-openwebui or
@@ -46,6 +50,7 @@ while [ "$#" -gt 0 ]; do
         --pc-token-id) need_value "$@"; PC_ID="$2"; shift 2 ;;
         --openwebui-url) need_value "$@"; OPENWEBUI_URL="$2"; shift 2 ;;
         --openwebui-roles) need_value "$@"; OPENWEBUI_ROLES="$2"; shift 2 ;;
+        --remove-pc-token) REMOVE_PC=1; shift ;;
         --install-dir) need_value "$@"; INSTALL_DIR="$2"; shift 2 ;;
         --project) need_value "$@"; PROJECT="$2"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
@@ -59,6 +64,8 @@ done
 [[ "$PC_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail "Invalid --pc-token-id"
 [ -z "$OPENWEBUI_URL" ] || [[ "$OPENWEBUI_URL" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] || fail "Invalid --openwebui-url (use http://CONTAINER:PORT)"
 [[ "$OPENWEBUI_ROLES" =~ ^(admin|user|admin,user|user,admin)$ ]] || fail "Invalid --openwebui-roles (admin, user or admin,user)"
+[ "$REMOVE_PC" = 0 ] || [ -n "$OPENWEBUI_URL" ] || fail "--remove-pc-token needs --openwebui-url, or PCs could not sign in"
+[ "$REMOVE_PC" = 0 ] || [ "$PC_ID" != openwebui-service ] || fail "--pc-token-id openwebui-service is the Open WebUI token"
 [ -n "$CA" ] || CA="$CERT"
 for file in "$CERT" "$KEY" "$CA"; do [ -f "$file" ] && [ ! -L "$file" ] || fail "Not a regular file: $file"; done
 absolute() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")"; }
@@ -85,10 +92,12 @@ NETWORK="${LINES[0]}"; PUBLIC_HOST="${LINES[1]}"; PROXY_IMAGE="${LINES[2]}"; PRO
 [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || fail "Unexpected public_host in KODA config"
 [[ "$PROXY_FILE" =~ ^image/[A-Za-z0-9._-]+\.tar$ ]] || fail "Invalid proxy image file metadata"
 
-printf '%s\n' "[2/4] PC token: $PC_ID"
-CHANGED="$(py -v "$INSTALL_DIR:/install" -v "$BUNDLE_DIR/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_config.py add-token \
-    --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --id "$PC_ID" --token "/install/pc-tokens/$PC_ID.txt" \
-    --owner-uid "$(id -u)" --owner-gid "$(id -g)")"
+CHANGED=unchanged
+if [ "$REMOVE_PC" = 1 ]; then
+    printf '%s\n' "[2/4] PC token: remove $PC_ID (PCs use their own Open WebUI API keys)"
+else
+    printf '%s\n' "[2/4] PC token: $PC_ID"
+fi
 if [ -n "$OPENWEBUI_URL" ]; then
     # KODA must reach Open WebUI on its own network; its public /api/config proves the URL.
     "${DOCKER[@]}" run --rm --pull never --platform linux/amd64 --network "$NETWORK" --user 10001:10001 --entrypoint python "$IMAGE" -c '
@@ -102,6 +111,21 @@ print("      Open WebUI version: %s"%d["version"])' "$OPENWEBUI_URL" || fail "Op
         --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --url "$OPENWEBUI_URL" --roles "$OPENWEBUI_ROLES")"
     [ "$KEYS" = unchanged ] || CHANGED=changed
     printf '%s\n' "      Open WebUI API keys: $OPENWEBUI_URL (roles: $OPENWEBUI_ROLES)"
+fi
+if [ "$REMOVE_PC" = 1 ]; then
+    # Only after Open WebUI identity is enabled above, so PCs keep a way in.
+    REMOVED="$(py -v "$INSTALL_DIR:/install" -v "$BUNDLE_DIR/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_config.py remove-token \
+        --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --id "$PC_ID" --keep /install/client-token.txt)"
+    [ "$REMOVED" = unchanged ] || CHANGED=changed
+    rm -f -- "$INSTALL_DIR/pc-tokens/$PC_ID.txt"
+    # The proxy check still needs a static token; the Open WebUI service token also passes it.
+    PROBE_TOKEN="$INSTALL_DIR/client-token.txt"
+else
+    ADDED="$(py -v "$INSTALL_DIR:/install" -v "$BUNDLE_DIR/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_config.py add-token \
+        --config "/install/releases/${RELEASE##*/}/config/koda_mcp.json" --id "$PC_ID" --token "/install/pc-tokens/$PC_ID.txt" \
+        --owner-uid "$(id -u)" --owner-gid "$(id -g)")"
+    [ "$ADDED" = unchanged ] || CHANGED=changed
+    PROBE_TOKEN="$INSTALL_DIR/pc-tokens/$PC_ID.txt"
 fi
 CID="$("${DOCKER[@]}" ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter 'label=com.docker.compose.service=koda-mcp')"
 [ -n "$CID" ] && [[ "$CID" != *$'\n'* ]] || fail "Running KODA container not found"
@@ -149,20 +173,24 @@ PROXY_IP="$("${DOCKER[@]}" inspect --format "{{(index .NetworkSettings.Networks 
 for attempt in $(seq 1 15); do
     if "${DOCKER[@]}" run --rm --pull never --platform linux/amd64 --network "$NETWORK" --add-host "$FQDN:$PROXY_IP" --user 0:0 \
         --entrypoint python -v "$BUNDLE_DIR/helpers:/helpers:ro" -v "$CA:/run/ca.pem:ro" \
-        -v "$INSTALL_DIR/pc-tokens/$PC_ID.txt:/run/pc-token.txt:ro" "$IMAGE" /helpers/proxy_probe.py \
+        -v "$PROBE_TOKEN:/run/pc-token.txt:ro" "$IMAGE" /helpers/proxy_probe.py \
         --fqdn "$FQDN" --cafile /run/ca.pem --token /run/pc-token.txt > "$INSTALL_DIR/proxy-probe-result.json"; then break; fi
     [ "$attempt" -lt 15 ] || fail "Proxy verification failed; see the message above and ${DOCKER[*]} logs $PROXY_CID"
     sleep 2
 done
 URL="https://$FQDN/mcp"; [ "$PORT" = 443 ] || URL="https://$FQDN:$PORT/mcp"
+PC_TOKEN_NOTE="token: $INSTALL_DIR/pc-tokens/$PC_ID.txt (secret; deliver securely)"
+[ "$REMOVE_PC" = 0 ] || PC_TOKEN_NOTE="token: each user's own Open WebUI API key (shared PC token $PC_ID removed)
+  (PC path was checked with the Open WebUI service token, which also stays valid there.)"
 cat <<EOF
 
 Patch complete. Both paths verified.
   Open WebUI (unchanged): http://$PUBLIC_HOST/mcp  token: $INSTALL_DIR/client-token.txt
-  PC clients:             $URL  token: $INSTALL_DIR/pc-tokens/$PC_ID.txt (secret; deliver securely)
+  PC clients:             $URL  $PC_TOKEN_NOTE
 PCs must trust the CA that issued the certificate and resolve $FQDN to this server.
 Example PC MCP client config:
   {"mcpServers":{"koda":{"type":"http","url":"$URL","headers":{"Authorization":"Bearer <PC token>"}}}}
 EOF
 [ -z "$OPENWEBUI_URL" ] || printf '%s\n' "Open WebUI users may use their own API key (Settings > Account > API keys) as <PC token>." \
-    "Open WebUI must allow API keys (Admin > Settings > General) and, for non-admins, the API Keys permission."
+    "Open WebUI must allow API keys (Admin > Settings > General) and, for non-admins, the API Keys permission." \
+    "For per-user audit of Open WebUI tool calls, set Auth of the KODA tool connection in Open WebUI to Session."

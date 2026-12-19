@@ -1,4 +1,6 @@
 log_format koda_mcp '$time_iso8601 $status $request_method $uri $request_length $body_bytes_sent';
+# Per-client cap: unknown keys/sessions each cost KODA an Open WebUI lookup.
+limit_req_zone $binary_remote_addr zone=koda_mcp:10m rate=10r/s;
 
 # HTTPS entry for PCs and other hosts. Open WebUI keeps http://koda-mcp:8766/mcp.
 # Run this Nginx as a container attached to the KODA internal network (so
@@ -27,6 +29,8 @@ server {
 
     location = /mcp {
         client_max_body_size 8m;
+        limit_req zone=koda_mcp burst=20 nodelay;
+        limit_req_status 429;
         proxy_pass http://$koda_upstream/mcp;
         proxy_http_version 1.1;
         proxy_request_buffering off;

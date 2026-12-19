@@ -20,6 +20,9 @@ USER_KEY = "sk-" + "a1" * 16
 ADMIN_KEY = "sk-" + "b2" * 16
 PENDING_KEY = "sk-" + "c3" * 16
 REDIRECT_KEY = "sk-" + "d4" * 16
+# Shaped like an Open WebUI login session (HS256 JWT) forwarded by "Session" auth.
+SESSION = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InVzZXItMSJ9." + "s1" * 22
+EXPIRED_SESSION = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InVzZXItOSJ9." + "x9" * 22
 LISTING = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
 
 
@@ -30,6 +33,7 @@ class _FakeOpenWebUI(BaseHTTPRequestHandler):
         USER_KEY: {"id": "user-1", "email": "user1@example.invalid", "role": "user"},
         ADMIN_KEY: {"id": "admin-1", "email": "admin@example.invalid", "role": "admin"},
         PENDING_KEY: {"id": "pending-1", "email": "pending@example.invalid", "role": "pending"},
+        SESSION: {"id": "user-1", "email": "user1@example.invalid", "role": "user"},
     }
     seen: list[tuple[str, str]] = []
     # Open WebUI 0.12+: /auths/ refuses API keys, /users/user/status answers them.
@@ -44,7 +48,7 @@ class _FakeOpenWebUI(BaseHTTPRequestHandler):
             self.send_header("Location", "/elsewhere")
             self.end_headers()
             return
-        if self.path == "/api/v1/auths/" and self.modern:
+        if self.path == "/api/v1/auths/" and self.modern and key.startswith("sk-"):
             status, document = 403, {"detail": "A human session is required."}
         elif self.path == "/api/v1/auths/":
             status, document = (200, {**user, "token": key, "token_type": "Bearer"}) if user else (401, {"detail": "invalid"})
@@ -165,6 +169,17 @@ class OpenWebUIKeyTests(unittest.TestCase):
             self.assertEqual(self._list(app, key)[0], 401)
         self.assertEqual([path for path, _ in _FakeOpenWebUI.seen[:2]], ["/api/v1/auths/", "/api/v1/users/user/status"])
 
+    def test_open_webui_session_tokens_are_accepted_and_audited_by_user_id(self) -> None:
+        _FakeOpenWebUI.modern = True
+        app = self._app(self.config_path)
+        status, body, log = self._list(app, SESSION)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(log.strip().splitlines()[-1])["token_id"], "openwebui:user-1")
+        self.assertNotIn(SESSION, log)
+        self.assertEqual(self._list(app, EXPIRED_SESSION)[0], 401)
+        # Sessions are answered by /auths/ itself, also on Open WebUI 0.12+.
+        self.assertEqual({path for path, _ in _FakeOpenWebUI.seen}, {"/api/v1/auths/"})
+
     def test_roles_can_be_limited_to_admins(self) -> None:
         app = self._app(self._config({"url": self.url, "allowed_roles": ["admin"]}, "admins.json"))
         self.assertEqual(self._list(app, USER_KEY)[0], 401)
@@ -181,6 +196,7 @@ class OpenWebUIKeyTests(unittest.TestCase):
         app = self._app(self.config_path)
         self.assertEqual(self._list(app, self.service_token)[0], 200)
         self.assertEqual(self._list(app, "not-an-openwebui-key-but-long-enough-123")[0], 401)
+        self.assertEqual(self._list(app, "eyJ.not-a-jwt." + "z" * 40)[0], 401)
         self.assertEqual(_FakeOpenWebUI.seen, [])
 
     def test_keys_are_not_forwarded_when_feature_is_off(self) -> None:

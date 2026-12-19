@@ -124,6 +124,32 @@ class AirgapConfigTests(unittest.TestCase):
                 self.assertEqual(document["openwebui_api_keys"], {"url": "http://open-webui:8080", "allowed_roles": ["admin"]})
             self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
 
+    def test_pc_token_can_be_removed_but_not_the_open_webui_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            with mock.patch.object(os, "fchown"), mock.patch.object(os, "chown"):
+                helper.create_config(folder / "config", folder / "token", "https://webui", "koda-mcp:8766")
+                self.assertTrue(helper.add_token(folder / "config", "pc-client", folder / "pc.txt", 0, 0))
+                with self.assertRaises(ValueError):  # PCs would have no way in
+                    helper.remove_token(folder / "config", "pc-client")
+                helper.set_openwebui_keys(folder / "config", "http://open-webui:8080", ["admin", "user"])
+                self.assertTrue(helper.remove_token(folder / "config", "pc-client", keep=folder / "token"))
+                self.assertFalse(helper.remove_token(folder / "config", "pc-client", keep=folder / "token"))
+                with self.assertRaises(ValueError):
+                    helper.remove_token(folder / "config", "openwebui-service")
+                # A migrated config may name the service token differently; its digest still guards it.
+                document = json.loads((folder / "config").read_text())
+                document["tokens"][0]["id"] = "legacy-service"
+                document["tokens"].append({"id": "other", "token_sha256": "0" * 64, "enabled": True})
+                os.chmod(folder / "config", 0o600)
+                (folder / "config").write_text(json.dumps(document))
+                with self.assertRaises(ValueError):
+                    helper.remove_token(folder / "config", "legacy-service", keep=folder / "token")
+                self.assertTrue(helper.remove_token(folder / "config", "other", keep=folder / "token"))
+            document = json.loads((folder / "config").read_text())
+            self.assertEqual([record["id"] for record in document["tokens"]], ["legacy-service"])
+            self.assertEqual((folder / "config").stat().st_mode & 0o777, 0o400)
+
     def test_metadata_rejects_traversal_and_executable_image_syntax(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release.json"
