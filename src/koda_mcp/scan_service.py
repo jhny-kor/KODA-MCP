@@ -49,7 +49,7 @@ from .contracts import (
 from .evidence import evidence_fields
 from .standard_catalog_data import STANDARD_ORDER, STANDARD_REFERENCES
 
-MCP_SERVER_VERSION = "0.3.3"
+MCP_SERVER_VERSION = "0.3.4"
 MCP_SDK_VERSION = "2.0.0"
 # The vendored core includes local accuracy and performance fixes; the tree
 # hash below identifies the exact shipped sources rather than upstream alone.
@@ -57,7 +57,7 @@ KODA_SOURCE_COMMIT = "b2987c1211e745aa9dc99db94e0ad7eb73cc11e4-modified"
 # sha256 over "<repo-relative path>\0<file sha256>\n" for every file under
 # src/koda_core, sorted by path, excluding __pycache__ and .pyc. Recompute with
 # scripts/koda_core_tree_sha256.py after changing anything under src/koda_core.
-KODA_SOURCE_TREE_SHA256 = "03e80b3f2a2abab5750691f2eed1e50b457cdcce98bc67da2909bc856e8d10ad"
+KODA_SOURCE_TREE_SHA256 = "53abda442a398a562ec1bffb37d38788299c53de4cfe4e5a8c7629008d251dd3"
 
 MAX_FILES = 20
 MAX_REQUEST_BYTES = 5 * 1024 * 1024
@@ -98,8 +98,52 @@ _COVERAGE_GAPS = [
 ]
 _GENERATED_FILE_GAP = "generated_or_minified_files_not_evaluated"
 
-# ponytail: global lock, per-account workers only if one-at-a-time becomes a measured bottleneck.
-SCAN_LOCK = threading.Lock()
+class _ScanSlots:
+    """Admission for a fixed number of concurrent scans; with one slot it is the former global lock."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self._used = 0
+        self._guard = threading.Lock()
+
+    def acquire(self, blocking: bool = True) -> bool:
+        while True:
+            with self._guard:
+                if self._used < self.size:
+                    self._used += 1
+                    return True
+            if not blocking:
+                return False
+            time.sleep(0.01)
+
+    def release(self) -> None:
+        with self._guard:
+            if self._used == 0:
+                raise RuntimeError("release of an unheld scan slot")
+            self._used -= 1
+
+    def locked(self) -> bool:
+        with self._guard:
+            return self._used >= self.size
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def _max_concurrent_scans() -> int:
+    # Each worker peaks near 40 MiB RSS; Compose sets this with the container CPU limit.
+    raw = os.environ.get("KODA_MCP_MAX_CONCURRENT_SCANS", "1")
+    if raw not in {"1", "2", "3", "4"}:
+        raise RuntimeError("KODA_MCP_MAX_CONCURRENT_SCANS must be an integer from 1 to 4")
+    return int(raw)
+
+
+SCAN_LOCK = _ScanSlots(_max_concurrent_scans())
+# A single scan waits this long for a free slot before answering busy.
+SINGLE_SCAN_QUEUE_SECONDS = 2.0
 _ADMISSION_STATE_LOCK = threading.Lock()
 _ADMISSION_WAITERS = 0
 MAX_QUEUED_SCANS = 4
@@ -613,7 +657,7 @@ async def scan_changed_files(
     if admitted:
         response = await execute(True)
     else:
-        async with scan_admission() as slot:
+        async with scan_admission(SINGLE_SCAN_QUEUE_SECONDS) as slot:
             response = await execute(slot)
     response.received_context_file_count = len(context_files)
     response.context_files = [

@@ -41,6 +41,12 @@ CHECKS = (
 # output redaction also masks the same assignment embedded in a snippet/note.
 _GENERIC_SECRET_RULE = next(rule for rule in secrets.SECRET_RULES if rule.rule_id == "secret.generic-assignment")
 _INLINE_SECRET_PATTERN = re.compile(_GENERIC_SECRET_RULE.pattern.pattern.replace(r"^\s*", r"(?<!\w)", 1))
+# Masking only: line-anchored generic variants also embedded mid-line, and quoted SQL passwords with spaces.
+_INLINE_MASKS = tuple(
+    (re.compile(rule.pattern.pattern.replace(r"^\s*", r"(?<!\w)", 1)), rule.secret_group)
+    for rule in secrets.SECRET_RULES
+    if rule.rule_id == "secret.generic-assignment" and rule.strict_value
+) + ((re.compile(r"(?i)\b(?:IDENTIFIED\s+BY|PASSWORD)\s*=?\s*N?(['\"])([^'\"]+)\1"), 2),)
 
 
 def _criteria_for_rule(
@@ -97,6 +103,8 @@ def _redact_source_line(line: str) -> str:
     redacted = _INLINE_SECRET_PATTERN.sub(
         lambda match: _mask_secret_match(match, _GENERIC_SECRET_RULE.secret_group), redacted,
     )
+    for pattern, group in _INLINE_MASKS:
+        redacted = pattern.sub(lambda match, group=group: _mask_secret_match(match, group), redacted)
     for rule in secrets.SECRET_RULES:
         redacted = rule.pattern.sub(
             lambda match, group=rule.secret_group: _mask_secret_match(match, group),

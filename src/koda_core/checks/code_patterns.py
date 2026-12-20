@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from bisect import bisect_right
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 
 from ..models import Finding, TargetConfig
-from .common import is_text_candidate, read_text_lines
+from .common import gate_text, is_text_candidate, may_contain, may_match, read_text_lines, required_literals
 
 
 CODE_EXTENSIONS = {
@@ -40,6 +42,13 @@ CODE_EXTENSIONS = {
     ".md",
     ".mjs",
     ".txt",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".ps1",
+    ".psm1",
+    ".sql",
+    ".svelte",
 }
 
 CODE_FILENAMES = {
@@ -716,6 +725,40 @@ CODE_PATTERN_RULES = (
     ),
 )
 
+# Shell (.sh, .bash, .zsh), PowerShell (.ps1, .psm1) and SQL reuse the rule IDs, wording and
+# standards mappings above; only the patterns are their own. Suffixes are analysis suffixes.
+_SHELL, _POWERSHELL, _SQL = frozenset({".sh"}), frozenset({".ps1"}), frozenset({".sql"})
+_BASE_RULE = {rule.rule_id: rule for rule in CODE_PATTERN_RULES}
+_SCRIPT_RULES = tuple(
+    replace(_BASE_RULE[rule_id], pattern=re.compile(pattern, re.IGNORECASE), extensions=extensions)
+    for rule_id, extensions, pattern in (
+        # eval of a variable (not the eval "$(tool init)" idiom); sh -c "… $1" expanded by the outer shell.
+        ("code.command-injection", _SHELL,
+         r"\beval\s+[\"']?\$(?!\()|\b(?:ba|z)?sh\s+-c\s+\"[^\"]*\$\{?[0-9@*]"),
+        ("code.command-injection", _POWERSHELL,
+         r"\b(?:Invoke-Expression|iex)\s*\(?\s*\$|\$\w+\s*\|\s*(?:Invoke-Expression|iex)\b"),
+        ("code.tls-certificate-verification-disabled", _SHELL,
+         r"\bcurl\b[^|;&]*\s(?:-(?-i:[A-Za-z]*k[A-Za-z]*)|--insecure)(?=\s|$)|\bwget\b[^|;&]*\s--no-check-certificate\b|"
+         r"\b(?:GIT_SSL_NO_VERIFY=[\"']?(?:1|true)|NODE_TLS_REJECT_UNAUTHORIZED=[\"']?0|PYTHONHTTPSVERIFY=[\"']?0)\b|"
+         r"\bhttp\.sslVerify(?:\s*=\s*|\s+)false\b|\bstrict-ssl\s+false\b"),
+        ("code.tls-certificate-verification-disabled", _POWERSHELL,
+         r"-SkipCertificateCheck\b|ServerCertificateValidationCallback\s*=\s*\{\s*\$true\s*\}"),
+        # World-writable modes: octal with the "others write" bit (not sticky 1777 dirs), or o/a granted write.
+        ("code.insecure-resource-permissions", _SHELL,
+         r"\bchmod\s+(?:-[A-Za-z-]+\s+)*(?:[0246]?[0-7]{2}[2367]|[ug]*[oa][ugoa]*[+=][rwxXst]*w[rwxXst]*)(?=\s|$)"),
+        ("code.insecure-resource-permissions", _POWERSHELL,
+         r"\bicacls\b.*?/grant\S*\s+[\"']?(?:Everyone|\*S-1-1-0)[\"']?:\S*[FM]"),
+        ("code.insecure-resource-permissions", _SQL,
+         r"\bGRANT\s+ALL\b[^;]*\bON\s+\*\.\*|\bGRANT\b[^;]*\bTO\s+PUBLIC\b|\bGRANT\s+ALL\b[^;]*@\s*['\"`]%['\"`]"),
+        # Dynamic SQL built by concatenation, or executed from a variable.
+        ("code.sql-dynamic-query", _SQL,
+         r"\bEXEC(?:UTE)?\s*\(\s*(?:N?'(?:[^']|'')*'\s*\+|@\w+\s*\))|\bEXECUTE\s+(?:IMMEDIATE\s+)?'(?:[^']|'')*'\s*\|\||"
+         r"\bsp_executesql\s+N?'(?:[^']|'')*'\s*\+|\bPREPARE\s+\w+\s+FROM\s+CONCAT\s*\(|"
+         r"\bSET\s+@\w+\s*=\s*N?'(?:[^']|'')*?\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\b(?:[^']|'')*'\s*\+\s*@"),
+    )
+)
+CODE_PATTERN_RULES = CODE_PATTERN_RULES + _SCRIPT_RULES
+
 
 _JAVA_XML_FACTORY = re.compile(
     r"\b(?:DocumentBuilderFactory\s+)?([A-Za-z_$][\w$]*)\s*=\s*DocumentBuilderFactory\s*\.\s*newInstance\s*\(\s*\)",
@@ -1026,7 +1069,10 @@ _SLASH_COMMENT_SUFFIXES = frozenset(
         ".jsx", ".kt", ".php", ".rs", ".swift", ".ts", ".tsx", ".vue",
     }
 )
-_HASH_COMMENT_SUFFIXES = frozenset({".conf", ".config", ".php", ".properties", ".py", ".rb"})
+_HASH_COMMENT_SUFFIXES = frozenset({".conf", ".config", ".php", ".properties", ".py", ".rb", ".sh", ".ps1"})
+# In shell and PowerShell "#" starts a comment only at the start of a word ($#, ${#x}, url#frag stay code).
+_WORD_HASH_SUFFIXES = frozenset({".sh", ".ps1"})
+_DASH_COMMENT_SUFFIXES = frozenset({".sql"})
 _HTML_COMMENT_SUFFIXES = frozenset({".html", ".jsp", ".vue", ".xml"})
 _TRIPLE_QUOTE_SUFFIXES = frozenset({".py"})
 _BACKTICK_STRING_SUFFIXES = frozenset({".go", ".js", ".jsx", ".ts", ".tsx", ".vue"})
@@ -1047,13 +1093,27 @@ def _code_view(lines: list[str], suffix: str) -> list[str]:
         line_tokens += ("//",)
     if suffix in _HASH_COMMENT_SUFFIXES:
         line_tokens += ("#",)
-    block_open, block_close = ("/*", "*/") if suffix in _SLASH_COMMENT_SUFFIXES else ("", "")
+    if suffix in _DASH_COMMENT_SUFFIXES:
+        line_tokens += ("--",)
+    if suffix in _SLASH_COMMENT_SUFFIXES or suffix in _DASH_COMMENT_SUFFIXES:
+        block_open, block_close = "/*", "*/"
+    elif suffix == ".ps1":
+        block_open, block_close = "<#", "#>"
+    else:
+        block_open, block_close = "", ""
+    word_hash = suffix in _WORD_HASH_SUFFIXES
     html_comments = suffix in _HTML_COMMENT_SUFFIXES
     triples = ('"""', "'''") if suffix in _TRIPLE_QUOTE_SUFFIXES else ()
     quotes = {'"', "'"} | ({"`"} if suffix in _BACKTICK_STRING_SUFFIXES else set())
 
     if not line_tokens and not block_open and not html_comments:
         return lines
+    # Characters that can change state; runs of anything else are copied in one step.
+    specials = quotes | {token[0] for token in line_tokens} | ({block_open[0]} if block_open else set())
+    if html_comments:
+        specials.add("<")
+    next_special = re.compile("[" + re.escape("".join(sorted(specials))) + "]")
+    quote_stop = {mark: re.compile("[" + re.escape("\\" + mark) + "]") for mark in quotes}
 
     stripped: list[str] = []
     open_block: str | None = None
@@ -1084,6 +1144,18 @@ def _code_view(lines: list[str], suffix: str) -> list[str]:
                 open_block = None
                 continue
             current = raw_line[index]
+            if quote and not escaped and current != "\\" and current != quote:
+                stop = quote_stop[quote].search(raw_line, index)
+                end = stop.start() if stop else len(raw_line)
+                output.append(raw_line[index:end])
+                index = end
+                continue
+            if not quote and current not in specials:
+                match = next_special.search(raw_line, index)
+                end = match.start() if match else len(raw_line)
+                output.append(raw_line[index:end])
+                index = end
+                continue
             if quote:
                 output.append(current)
                 if escaped:
@@ -1107,7 +1179,9 @@ def _code_view(lines: list[str], suffix: str) -> list[str]:
                 output.append(raw_line[index : end + len(triple)])
                 index = end + len(triple)
                 continue
-            if line_tokens and raw_line.startswith(line_tokens, index):
+            if line_tokens and raw_line.startswith(line_tokens, index) and not (
+                word_hash and current == "#" and index > 0 and raw_line[index - 1] not in " \t;|&("
+            ):
                 break
             if block_open and current == block_open[0] and raw_line.startswith(block_open, index):
                 end = raw_line.find(block_close, index + len(block_open))
@@ -1190,7 +1264,10 @@ def _java_xml_factory_is_hardened(factory: str, configuration_lines: list[str]) 
 # Same language, different file extension. Analysis keys off the canonical
 # suffix so an alias never silently skips comment stripping, function-scope
 # detection, or rule selection.
-_SUFFIX_ALIASES = {".mjs": ".js", ".cjs": ".js", ".htm": ".html"}
+_SUFFIX_ALIASES = {
+    ".mjs": ".js", ".cjs": ".js", ".htm": ".html", ".bash": ".sh", ".zsh": ".sh", ".psm1": ".ps1",
+    ".svelte": ".vue",
+}
 
 
 def _analysis_suffix(path: Path) -> str:
@@ -1207,6 +1284,29 @@ _LINE_RULES = {
     )
     for extension in CODE_EXTENSIONS | CODE_FILENAMES
 }
+
+
+# A rule whose required literals appear nowhere in the file cannot match any of its lines,
+# so check_file skips it for the whole file instead of searching every line.
+_RULE_LITERALS = {rule.pattern: required_literals(rule.pattern) for rule in CODE_PATTERN_RULES}
+
+
+def _may_match(rule: CodePatternRule, text: str) -> bool:
+    return may_contain(_RULE_LITERALS[rule.pattern], text)
+
+
+def _candidate_lines(literals: frozenset[str], folded: str, starts: list[int]) -> set[int]:
+    """Indexes of the folded lines that contain one of the literals; no other line can match."""
+    found: set[int] = set()
+    for literal in literals:
+        position = folded.find(literal)
+        while position >= 0:
+            index = bisect_right(starts, position) - 1
+            found.add(index)
+            position = folded.find(literal, starts[index + 1]) if index + 1 < len(starts) else -1
+    return found
+
+
 _COOKIE_MARKER = re.compile(r"cookie", re.IGNORECASE)
 # The password-hash rule pairs a credential word with a hash API across the
 # rest of the line, so it rescans to end of line at every credential it finds.
@@ -1599,6 +1699,8 @@ def _logical_lines(code_lines: list[str]) -> list[str]:
     return joined
 
 
+# Several stateful passes ask this of every statement; check_file clears it per file to bound memory.
+@lru_cache(maxsize=None)
 def _starts_function_scope(line: str, suffix: str) -> bool:
     """Return whether a source line starts a new callable body.
 
@@ -1708,6 +1810,15 @@ def _contextual_dataflow_findings(path: Path, lines: list[str], code_lines: list
     scope_stack: list[tuple[int, set[str], set[str], set[str]]] = []
     brace_depth = 0
     brace_stack: list[tuple[int, set[str], set[str], set[str]]] = []
+    # With nothing tainted, only a line naming an untrusted source can start a flow or reach a sink
+    # (sanitized is never read; PHP prepared-statement tracking needs every line).
+    source_literals = required_literals(_UNTRUSTED)
+    source_lines = None
+    if suffix != ".php" and source_literals is not None:
+        folded = gate_text(code_lines)
+        starts = [0] + [match.end() for match in re.finditer("\n", folded)]
+        if len(starts) == len(code_lines):
+            source_lines = _candidate_lines(source_literals, folded, starts)
 
     for line_number, code_line in enumerate(code_lines, start=1):
         indentation = len(code_line) - len(code_line.lstrip())
@@ -1731,6 +1842,10 @@ def _contextual_dataflow_findings(path: Path, lines: list[str], code_lines: list
             tainted.clear()
             sanitized.clear()
             safe_prepared_statements.clear()
+        if source_lines is not None and not tainted and line_number - 1 not in source_lines:
+            if suffix in {".js", ".jsx", ".ts", ".tsx"}:
+                brace_depth = next_brace_depth
+            continue
         assignment = _ASSIGNMENT.match(line)
         if assignment:
             name, expression = assignment.groups()
@@ -1908,6 +2023,43 @@ def _jsp_xss_findings(path: Path, lines: list[str], code_lines: list[str]) -> li
     return findings
 
 
+_AUTH_ENTRY = re.compile(
+    r"(?im)(?:@(?:\w+\.)?(?:post|route)\s*\([^\n]*(?:login|sign[_-]?in|authenticate|token)|"
+    r"\b(?:app|router|server)\.(?:post|use)\s*\([^\n]*(?:login|sign[_-]?in|authenticate|token)|"
+    r"\b(?:def|function|public|private|protected)\s+\w*(?:login|signin|authenticate|issueToken)\w*)"
+)
+_AUTH_SINK = re.compile(
+    r"(?i)\b(?:authenticate|verifyPassword|check_password|issueToken|create_access_token|"
+    r"authenticationManager\.authenticate)\s*\("
+)
+_AUTH_PROTECTION = re.compile(
+    r"(?i)\b(?:express-rate-limit|rateLimit|RateLimiter|SlowAPIMiddleware|limiter\.limit|"
+    r"Bucket4j|failedAttempts?|loginAttempts?|lockAccount|lockedUntil|accountLocked|"
+    r"captcha|mfa|2fa|otp|webauthn)\b"
+)
+_REQUEST_SOURCE = re.compile(
+    r"(?:request|req|params?|query|cookies?|headers?|getParameter|process\.env|os\.environ)", re.I
+)
+_DECISION_NAME = re.compile(
+    r"(?:role|admin|authoriz|permit|permission|price|amount|discount|limit|trusted|privilege)", re.I
+)
+_WORLD_WRITABLE = re.compile(
+    r"(?i)\bos\.chmod\s*\([^,]+,\s*(?:0o?777|0o?666|0x1ff)\b|"
+    r"\bchmod\s*\([^,]+,\s*0?777\b|"
+    r"\.setWritable\s*\(\s*true\s*,\s*false\s*\)|"
+    r"PosixFilePermissions\.fromString\s*\(\s*[\"']rwxrwxrwx[\"']\s*\)|"
+    r"FileSystemRights\.FullControl[^\n]*(?:WorldSid|Everyone)"
+)
+_PASSWORD_MIN_LENGTH = re.compile(
+    r"(?i)(?:min(?:imum)?[_-]?password[_-]?length|password[_-]?min(?:imum)?[_-]?length)\s*[:=]\s*(\d+)"
+)
+_SIZE_MIN = re.compile(r"(?i)@Size\s*\(\s*min\s*=\s*(\d+)")
+_INTEGER_PARSE_NAME = re.compile(
+    r"\b(?:atoi|atol|strtol|Integer\.parseInt|Long\.parseLong|Int32\.Parse|Convert\.ToInt32)\s*\(", re.I
+)
+_DNS_LOOKUP_NAME = re.compile(r"gethostbyname|getaddrinfo|gethostbyaddr|getnameinfo|socket\.gethost|dns\.lookup|InetAddress\.getByName", re.I)
+
+
 def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str]) -> list[Finding]:
     suffix = _analysis_suffix(path)
     out: list[Finding] = []
@@ -1997,12 +2149,23 @@ def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str])
                 if re.search(rf"\b{name}\s*=", line): del freed[name]
                 elif re.search(rf"\b{name}\b", line):
                     add("code.use-after-free", i, "free(var) 이후 재할당/초기화 없이 같은 변수를 사용했습니다."); del freed[name]
+    document = "\n".join(statements)
+    # Whole-file case-insensitive regexes cannot use a literal scan; the required-literal check
+    # (may_match) is a cheap necessary condition for each of them.
+    folded = gate_text(statements)
+
+    def found(pattern: re.Pattern[str]) -> re.Match[str] | None:
+        return pattern.search(document) if may_match(pattern, folded) else None
+
     dns_names: set[str] = set()
-    for i, line in enumerate(statements):
+    # Names enter dns_names only from a line naming a lookup API; without one the pass finds nothing.
+    for i, line in enumerate(statements if may_match(_DNS_LOOKUP_NAME, folded) else ()):
         if _starts_function_scope(line, suffix):
             dns_names.clear()
-        written = re.search(r"(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:(?:<<|>>|[+\-*/%&|^])?=(?!=))", line)
-        m = re.search(r"\b([A-Za-z_]\w*)\s*=\s*[^;]*(?:gethostbyname|getaddrinfo|gethostbyaddr|getnameinfo|socket\.gethost|dns\.lookup|InetAddress\.getByName)", line, re.I)
+        written = re.search(r"(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:(?:<<|>>|[+\-*/%&|^])?=(?!=))", line) if "=" in line else None
+        # The literal check first: the full pattern backtracks over every "=" on
+        # long lines, and it can only match where one of these names occurs.
+        m = _DNS_LOOKUP_NAME.search(line) and re.search(r"\b([A-Za-z_]\w*)\s*=\s*[^;]*(?:gethostbyname|getaddrinfo|gethostbyaddr|getnameinfo|socket\.gethost|dns\.lookup|InetAddress\.getByName)", line, re.I)
         if written:
             dns_names.discard(written.group(1))
         if m:
@@ -2010,31 +2173,16 @@ def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str])
         if dns_names and re.search(r"\b(?:auth|authoriz|allow|permit|trust|trusted|is_internal|role|admin|principal)\w*\b", line, re.I) and re.search(r"(?:==|!=|\bin\b|\.equals\s*\(|\.contains\s*\()", line, re.I) and any(re.search(rf"\b{name}\b", line) for name in dns_names):
             add("code.dns-security-decision", i, "DNS 조회 결과가 인증/인가/신뢰 비교에 직접 사용됩니다.")
 
-    document = "\n".join(statements)
-    auth_entry = re.search(
-        r"(?im)(?:@(?:\w+\.)?(?:post|route)\s*\([^\n]*(?:login|sign[_-]?in|authenticate|token)|"
-        r"\b(?:app|router|server)\.(?:post|use)\s*\([^\n]*(?:login|sign[_-]?in|authenticate|token)|"
-        r"\b(?:def|function|public|private|protected)\s+\w*(?:login|signin|authenticate|issueToken)\w*)",
-        document,
-    )
-    auth_sink = re.search(
-        r"(?i)\b(?:authenticate|verifyPassword|check_password|issueToken|create_access_token|"
-        r"authenticationManager\.authenticate)\s*\(",
-        document,
-    )
-    protection = re.search(
-        r"(?i)\b(?:express-rate-limit|rateLimit|RateLimiter|SlowAPIMiddleware|limiter\.limit|"
-        r"Bucket4j|failedAttempts?|loginAttempts?|lockAccount|lockedUntil|accountLocked|"
-        r"captcha|mfa|2fa|otp|webauthn)\b",
-        document,
-    )
-    if auth_entry and auth_sink and not protection:
+    auth_sink = found(_AUTH_SINK)
+    auth_entry = found(_AUTH_ENTRY) if auth_sink else None
+    if auth_entry and auth_sink and not found(_AUTH_PROTECTION):
         line_index = document[:auth_entry.start()].count("\n")
         add("code.auth-attempt-protection-missing", line_index, "인증 흐름에서 반복 시도 제한, 잠금 또는 추가 인증 통제를 확인하지 못했습니다.")
 
     integer_inputs: dict[str, int] = {}
     guarded_integers: set[str] = set()
-    for i, line in enumerate(statements):
+    # Integers enter integer_inputs only from a parse call; without one the pass finds nothing.
+    for i, line in enumerate(statements if may_match(_INTEGER_PARSE_NAME, folded) else ()):
         if _starts_function_scope(line, suffix):
             integer_inputs.clear()
             guarded_integers.clear()
@@ -2059,16 +2207,15 @@ def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str])
                 guarded_integers.discard(name)
 
     decision_inputs: set[str] = set()
-    for i, line in enumerate(statements):
+    # A name enters decision_inputs only when the file has both a request source and a decision word.
+    decision_possible = may_match(_REQUEST_SOURCE, folded) and may_match(_DECISION_NAME, folded)
+    for i, line in enumerate(statements if decision_possible else ()):
         if _starts_function_scope(line, suffix):
             decision_inputs.clear()
-        assignment = re.search(r"\b([A-Za-z_$][\w$]*)\s*=\s*([^;]+)", line)
+        assignment = re.search(r"\b([A-Za-z_$][\w$]*)\s*=\s*([^;]+)", line) if "=" in line else None
         if assignment:
             name, expression = assignment.groups()
-            if (
-                re.search(r"(?:request|req|params?|query|cookies?|headers?|getParameter|process\.env|os\.environ)", expression, re.I)
-                and re.search(r"(?:role|admin|authoriz|permit|permission|price|amount|discount|limit|trusted|privilege)", name, re.I)
-            ):
+            if _REQUEST_SOURCE.search(expression) and _DECISION_NAME.search(name):
                 decision_inputs.add(name)
         for name in tuple(decision_inputs):
             if re.search(rf"\b(?:validate|verify|allowlist|lookup|loadTrusted)\w*\s*\([^;]*\b{re.escape(name)}\b", line, re.I):
@@ -2096,7 +2243,8 @@ def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str])
         r"@RequestBody|@PathVariable|@RequestParam|HttpServletRequest|HttpSession|\b(?:request|params?)\b",
         re.IGNORECASE,
     )
-    for annotation_index, annotation in enumerate(statements):
+    # Each per-line pass below runs only when its entry pattern matches somewhere in the file.
+    for annotation_index, annotation in enumerate(statements if found(endpoint_annotation) else ()):
         if not endpoint_annotation.search(annotation):
             continue
         method_index = next(
@@ -2144,27 +2292,20 @@ def _sw49_semantic_findings(path: Path, lines: list[str], statements: list[str])
             "외부 입력을 받는 상태 변경 엔드포인트에서 민감 저장 동작 전 인가 검사를 확인하지 못했습니다. 전역 보안 설정은 추가 검토해야 합니다.",
         )
 
-    for i, line in enumerate(statements):
-        if re.search(
-            r"(?i)\bos\.chmod\s*\([^,]+,\s*(?:0o?777|0o?666|0x1ff)\b|"
-            r"\bchmod\s*\([^,]+,\s*0?777\b|"
-            r"\.setWritable\s*\(\s*true\s*,\s*false\s*\)|"
-            r"PosixFilePermissions\.fromString\s*\(\s*[\"']rwxrwxrwx[\"']\s*\)|"
-            r"FileSystemRights\.FullControl[^\n]*(?:WorldSid|Everyone)",
-            line,
-        ):
+    may_widen = may_match(_WORLD_WRITABLE, folded)
+    may_set_length = may_match(_PASSWORD_MIN_LENGTH, folded) or may_match(_SIZE_MIN, folded)
+    for i, line in enumerate(statements if may_widen or may_set_length else ()):
+        if may_widen and _WORLD_WRITABLE.search(line):
             add("code.insecure-resource-permissions", i, "모든 사용자에게 쓰기 또는 전체 제어를 허용하는 권한 설정입니다.")
 
-        password_length = re.search(
-            r"(?i)(?:min(?:imum)?[_-]?password[_-]?length|password[_-]?min(?:imum)?[_-]?length)\s*[:=]\s*(\d+)",
-            line,
-        )
-        annotation_length = re.search(r"(?i)@Size\s*\(\s*min\s*=\s*(\d+)", line)
+        password_length = _PASSWORD_MIN_LENGTH.search(line) if may_set_length else None
+        annotation_length = _SIZE_MIN.search(line) if may_set_length else None
         length = int((password_length or annotation_length).group(1)) if password_length or annotation_length else None
         if length is not None and length < 8 and (password_length or "password" in "\n".join(statements[max(0, i - 2):i + 3]).lower()):
             add("code.weak-password-policy", i, "명시된 비밀번호 최소 길이가 8자보다 짧습니다.")
 
-    for i, line in enumerate(statements):
+    constant_loop = "while" in folded or (suffix != ".py" and "for" in folded)
+    for i, line in enumerate(statements if constant_loop else ()):
         if suffix == ".py" and re.match(r"^\s*while\s+(?:True|1)\s*:", line):
             indent = len(line) - len(line.lstrip())
             body: list[str] = []
@@ -2303,12 +2444,29 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
         seen_locations.add((finding.rule_id, finding.line))
     document = "\n".join(code_lines)
     filename = path.name
-    line_rules = _LINE_RULES.get(filename if filename in CODE_FILENAMES else suffix, ())
-    for line_number, code_line in enumerate(statements, start=1):
-        line = code_line.strip()
-        if not line or _is_comment(line):
-            continue
-        for rule in line_rules:
+    folded = gate_text(statements)
+    line_rules = [
+        rule
+        for rule in _LINE_RULES.get(filename if filename in CODE_FILENAMES else suffix, ())
+        if _may_match(rule, folded)
+    ]
+    starts = [0] + [match.end() for match in re.finditer("\n", folded)]
+    # Folding keeps one line per statement, so a rule searches only the lines holding its literals.
+    candidates = {
+        rule.pattern: _candidate_lines(literals, folded, starts)
+        for rule in line_rules
+        if len(starts) == len(statements) and (literals := _RULE_LITERALS[rule.pattern]) is not None
+    }
+    stripped = [code_line.strip() for code_line in statements]
+    every_line = range(len(statements))
+    hits: list[tuple[int, int, Finding]] = []
+    for order, rule in enumerate(line_rules):
+        lines_with_literal = candidates.get(rule.pattern)
+        for index in sorted(lines_with_literal) if lines_with_literal is not None else every_line:
+            line = stripped[index]
+            line_number = index + 1
+            if not line or _is_comment(line):
+                continue
             if rule.rule_id == "code.persistent-sensitive-cookie" and not _COOKIE_MARKER.search(line):
                 continue
             if rule.rule_id == "code.password-hash-without-salt" and not _PASSWORD_HASH_MARKER.search(line):
@@ -2324,7 +2482,9 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
                     continue
                 if _candidate_is_suppressed(rule.rule_id, line, document, code_lines, line_number):
                     continue
-                findings.append(
+                hits.append((
+                    index,
+                    order,
                     Finding(
                         rule_id=rule.rule_id,
                         category="code",
@@ -2340,8 +2500,12 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
                             "소스 파일 전체의 설정과 방어 패턴을 함께 확인했지만 위험 흐름을 확정할 "
                             "충분한 근거가 없습니다. 함수 간 호출과 업무 중요도를 추가 검토해야 합니다."
                         ),
-                    )
-                )
+                    ),
+                ))
+    # Same order as a line-by-line scan: by line, then by rule.
+    hits.sort(key=lambda hit: (hit[0], hit[1]))
+    findings.extend(hit[2] for hit in hits)
+    _starts_function_scope.cache_clear()
     return findings
 
 

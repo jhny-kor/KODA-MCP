@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import hashlib
 import json
 import tempfile
@@ -88,6 +89,25 @@ class ExecutionTests(unittest.TestCase):
                 self.assertTrue(scan_service.SCAN_LOCK.locked())
             self.assertFalse(scan_service.SCAN_LOCK.locked())
         asyncio.run(run())
+
+    def test_two_slots_admit_two_scans_and_a_queued_third(self):
+        async def run():
+            with mock.patch.object(scan_service, "SCAN_LOCK", scan_service._ScanSlots(2)):
+                async with scan_service.scan_admission() as first, scan_service.scan_admission() as second:
+                    self.assertEqual((first, second), (True, True))
+                    self.assertTrue(scan_service.SCAN_LOCK.locked())
+                    async with scan_service.scan_admission(0.02) as third:
+                        self.assertFalse(third)
+                self.assertFalse(scan_service.SCAN_LOCK.locked())
+        asyncio.run(run())
+
+    def test_concurrency_setting_is_validated(self):
+        for value, expected in (("1", 1), ("2", 2), ("4", 4)):
+            with mock.patch.dict(os.environ, {"KODA_MCP_MAX_CONCURRENT_SCANS": value}):
+                self.assertEqual(scan_service._max_concurrent_scans(), expected)
+        for value in ("0", "5", "two", "-1"):
+            with mock.patch.dict(os.environ, {"KODA_MCP_MAX_CONCURRENT_SCANS": value}), self.assertRaises(RuntimeError):
+                scan_service._max_concurrent_scans()
 
     def test_admission_queue_cap_cancellation_and_deadline(self):
         async def waiter(timeout=2):

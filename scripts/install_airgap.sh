@@ -219,7 +219,11 @@ CONFIG_PATH="$RELEASE/config/koda_mcp.json"
 "${DOCKER[@]}" run --rm --pull never --platform linux/amd64 --network none --user 10001:10001 --entrypoint python \
     -v "$CONFIG_PATH:/run/secrets/koda_mcp.json:ro" "$IMAGE" \
     -c 'from koda_mcp.server import load_config;load_config();print("Production UID config validation passed")'
-printf 'KODA_MCP_IMAGE="%s"\nKODA_MCP_CONFIG_PATH="%s"\n' "$IMAGE_ID" "$CONFIG_PATH" > "$RELEASE/deploy/runtime.env"
+# Two concurrent scans need two CPUs; a 1-CPU host keeps the former single scan.
+SCAN_CPUS=1
+[ "$("${DOCKER[@]}" info --format '{{.NCPU}}' 2>/dev/null || echo 1)" -ge 2 ] 2>/dev/null && SCAN_CPUS=2
+printf 'KODA_MCP_IMAGE="%s"\nKODA_MCP_CONFIG_PATH="%s"\nKODA_MCP_CPUS="%s"\n' "$IMAGE_ID" "$CONFIG_PATH" "$SCAN_CPUS" > "$RELEASE/deploy/runtime.env"
+echo "Concurrent scans: $SCAN_CPUS (CPUs: $SCAN_CPUS)"
 compose() { "${DOCKER[@]}" compose --env-file "$RELEASE/deploy/runtime.env" --project-directory "$RELEASE" -p "$PROJECT" -f "$RELEASE/deploy/compose.yaml" "$@"; }
 compose config --quiet
 STARTED=0

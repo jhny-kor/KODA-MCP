@@ -26,9 +26,9 @@ class MCPAccuracyTests(unittest.TestCase):
                 scan_service.TEMP_ROOT_BASE = previous
 
     def test_unsupported_code_type_names_the_file_and_scope(self):
-        result = self.scan('app.svelte', f'<script>eval(request.query.code)</script>\npassword = "{_TEST_SECRET}"')
+        result = self.scan('app.dart', f'void main() {{ eval(request.query.code); }}\npassword = "{_TEST_SECRET}"')
         self.assertEqual('completed', result.execution_status)
-        self.assertEqual([{'path': 'app.svelte', 'scope': scope,
+        self.assertEqual([{'path': 'app.dart', 'scope': scope,
                            'reason': 'unsupported_text_file_type'}
                           for scope in ('code', 'secrets', 'configuration_text')],
                          [item.model_dump() for item in result.unevaluated_files])

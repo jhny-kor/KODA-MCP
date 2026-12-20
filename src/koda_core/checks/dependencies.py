@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from ..models import Finding, TargetConfig
+from .code_patterns import _analysis_suffix, _code_view
 from .common import find_line_containing, read_text_lines
 
 
@@ -17,6 +18,15 @@ LOCKFILES = {
 }
 
 SHELL_PIPE_RE = re.compile(r"\b(curl|wget)\b.+\|\s*(sh|bash|zsh|python|ruby|node)\b", re.IGNORECASE)
+# Scripts also pipe through sudo, and PowerShell runs downloads with iex.
+SCRIPT_PIPE_RE = re.compile(
+    # An interpreter given its own program (python3 -c/-m, node -e) only reads the download as data.
+    r"\b(?:curl|wget)\b.+\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|python3?|ruby|node|perl)\b(?![ \t]+-[cme]\b)|"
+    r"\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b.+\|\s*(?:iex|Invoke-Expression)\b|"
+    r"\b(?:iex|Invoke-Expression)\b.*\.DownloadString\s*\(",
+    re.IGNORECASE,
+)
+_SCRIPT_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ps1", ".psm1"})
 
 
 def check_file(path: Path, target: TargetConfig) -> list[Finding]:
@@ -28,7 +38,30 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
         return _check_pyproject(path, target)
     if path.name.lower() == "dockerfile" or path.name.lower().startswith("dockerfile."):
         return _check_dockerfile(path, target)
+    if path.suffix.lower() in _SCRIPT_SUFFIXES:
+        return _check_script(path, target)
     return []
+
+
+def _check_script(path: Path, target: TargetConfig) -> list[Finding]:
+    lines = read_text_lines(path, target.max_file_size_bytes)
+    if lines is None:
+        return []
+    return [
+        Finding(
+            rule_id="dependency.docker-remote-shell",
+            category="dependencies",
+            severity="high",
+            title="Script pipes remote content into a shell",
+            path=path,
+            line=line_number,
+            evidence=line.strip(),
+            description="Remote shell execution is difficult to audit and can change without review.",
+            recommendation="Download verified artifacts and check signatures or checksums before execution.",
+        )
+        for line_number, (line, code) in enumerate(zip(lines, _code_view(lines, _analysis_suffix(path))), start=1)
+        if SCRIPT_PIPE_RE.search(code)
+    ]
 
 
 def _check_package_json(path: Path, target: TargetConfig) -> list[Finding]:

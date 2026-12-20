@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..models import Finding, TargetConfig
-from .common import is_text_candidate, read_text_lines
+from .common import gate_text, is_text_candidate, may_contain, read_text_lines, required_literals
 
 
 PLACEHOLDER_RE = re.compile(
@@ -27,6 +27,32 @@ class SecretRule:
     pattern: re.Pattern[str]
     secret_group: int = 0
     recommendation: str = "Move the secret into a local secret store or environment variable and rotate it if it was real."
+    # None: every text file. Otherwise file kinds from _file_kind (suffix, ".env" or "dockerfile").
+    file_kinds: frozenset[str] | None = None
+    # Also reject values that reference something else ($VAR, ${...}, %VAR%, ENV_NAME).
+    strict_value: bool = False
+
+
+# Secret-like names for the extended assignment rules below. Longer forms first.
+_SECRET_NAME = (
+    r"(?:password|passwd|pwd|secret[_-]?key|client[_-]?secret|secret|api[_-]?key|"
+    r"access[_-]?token|auth[_-]?token|private[_-]?key|token)"
+)
+# DB_PASSWORD, spring.datasource.password, $env:API_KEY, dbPassword (lowercase prefix + capital).
+_PREFIXED_NAME = (
+    r"[$@]?(?:\$env:)?(?:self\.|this\.)?['\"]?"
+    # Segment and separator classes must not overlap, or the repeat backtracks exponentially.
+    r"(?:(?:[A-Za-z0-9$]+[._-]+)+|(?-i:[a-z][a-z0-9]*)(?=(?-i:[A-Z])))?" + _SECRET_NAME + r"['\"]?"
+)
+# export/ENV/set (shell, Dockerfile, batch) and declarations (const, String, private static final ...).
+_DECLARATION = (
+    r"(?:(?:export|readonly|local|declare(?:\s+-\w+)*|set|env|arg|const|let|var|val|final|static|"
+    r"private|public|protected|internal|string|str)\s+)*"
+)
+# Unquoted values are literals only in configuration and script files.
+_UNQUOTED_VALUE_KINDS = frozenset(
+    {".properties", ".env", ".ini", ".conf", ".cfg", ".toml", ".yaml", ".yml", ".sh", ".bash", ".zsh", "dockerfile"}
+)
 
 
 SECRET_RULES = (
@@ -70,6 +96,54 @@ SECRET_RULES = (
         ),
         secret_group=2,
     ),
+    # The rule above only knows a bare name at line start; these cover prefixed names,
+    # declarations and SQL/PowerShell literals under the same rule ID and mappings.
+    SecretRule(
+        "secret.generic-assignment",
+        "Hard-coded secret-like assignment",
+        "medium",
+        re.compile(r"(?i)^\s*" + _DECLARATION + _PREFIXED_NAME + r"\s*(?::=|[:=])\s*(['\"])([^'\"\s]{8,})\1"),
+        secret_group=2,
+        strict_value=True,
+    ),
+    SecretRule(
+        "secret.generic-assignment",
+        "Hard-coded secret-like assignment",
+        "medium",
+        re.compile(r"(?i)^\s*" + _DECLARATION + _PREFIXED_NAME + r"\s*[:=]\s*([^'\"\s#;,]{8,})"),
+        secret_group=1,
+        file_kinds=_UNQUOTED_VALUE_KINDS,
+        strict_value=True,
+    ),
+    SecretRule(
+        "secret.generic-assignment",
+        "Hard-coded secret-like assignment",
+        "medium",
+        re.compile(r"(?i)\bdefine\s*\(\s*['\"]\w*" + _SECRET_NAME + r"['\"]\s*,\s*(['\"])([^'\"\s]{8,})\1"),
+        secret_group=2,
+        file_kinds=frozenset({".php"}),
+        strict_value=True,
+    ),
+    SecretRule(
+        "secret.generic-assignment",
+        "Hard-coded secret-like assignment",
+        "medium",
+        re.compile(
+            r"(?i)\b(?:IDENTIFIED\s+BY|PASSWORD\s*=?)\s*N?(['\"])([^'\"\s]{8,})\1"
+        ),
+        secret_group=2,
+        file_kinds=frozenset({".sql"}),
+        strict_value=True,
+    ),
+    SecretRule(
+        "secret.generic-assignment",
+        "Hard-coded secret-like assignment",
+        "medium",
+        re.compile(r"(?i)\bConvertTo-SecureString\s+(?:-String\s+)?(['\"])([^'\"]{8,})\1\s+-AsPlainText"),
+        secret_group=2,
+        file_kinds=frozenset({".ps1", ".psm1"}),
+        strict_value=True,
+    ),
     SecretRule(
         # SW49 S-13: credential-like assignments left inside comments. The
         # generic-assignment rule is anchored to line starts, so commented-out
@@ -88,6 +162,10 @@ SECRET_RULES = (
 )
 
 
+# A rule whose required literals appear nowhere in the file is skipped for the whole file.
+_RULE_LITERALS = {rule.pattern: required_literals(rule.pattern) for rule in SECRET_RULES}
+
+
 def check_file(path: Path, target: TargetConfig) -> list[Finding]:
     if not is_text_candidate(path):
         return []
@@ -97,14 +175,28 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
         return []
 
     findings: list[Finding] = []
+    kind = _file_kind(path)
+    folded = gate_text(lines)
+    rules = [
+        rule
+        for rule in SECRET_RULES
+        if (rule.file_kinds is None or kind in rule.file_kinds) and may_contain(_RULE_LITERALS[rule.pattern], folded)
+    ]
     for line_number, line in enumerate(lines, start=1):
-        for rule in SECRET_RULES:
+        reported: set[str] = set()
+        for rule in rules:
             for match in rule.pattern.finditer(line):
                 secret_value = match.group(rule.secret_group)
+                # The generic variants overlap; one finding per line. Provider rules report every key.
+                if rule.rule_id == "secret.generic-assignment" and rule.rule_id in reported:
+                    continue
                 if rule.rule_id in ("secret.generic-assignment", "secret.sensitive-comment") and _looks_like_secret_reference(line, secret_value):
+                    continue
+                if rule.strict_value and _looks_like_value_reference(secret_value):
                     continue
                 if _looks_like_placeholder(secret_value):
                     continue
+                reported.add(rule.rule_id)
                 findings.append(
                     Finding(
                         rule_id=rule.rule_id,
@@ -129,6 +221,32 @@ def check_file(path: Path, target: TargetConfig) -> list[Finding]:
                     )
                 )
     return findings
+
+
+def _file_kind(path: Path) -> str:
+    name = path.name.lower()
+    if name == "dockerfile" or name.startswith("dockerfile."):
+        return "dockerfile"
+    if name == ".env" or name.startswith(".env."):
+        return ".env"
+    return path.suffix.lower()
+
+
+_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
+
+
+def _looks_like_value_reference(value: str) -> bool:
+    """$VAR, ${VAR}, %VAR%, {{ var }}, <placeholder>, #{expr} or an ENV_NAME, not a literal."""
+    return (
+        value.startswith(("$", "%", "{{", "<", "#{", "@"))
+        or "(" in value
+        or bool(_ENV_NAME_RE.match(value))
+        or bool(_KEY_NAME_VALUE_RE.match(value))
+    )
+
+
+# ACCESS_TOKEN = "access_token", csrfToken = "X-CSRF-TOKEN": a parameter, header or storage key name.
+_KEY_NAME_VALUE_RE = re.compile(r"(?i)^(?=[a-z_.-]*(?:password|passwd|pwd|secret|token|key))[a-z][a-z_.-]*$")
 
 
 def _looks_like_placeholder(value: str) -> bool:

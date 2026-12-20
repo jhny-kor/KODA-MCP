@@ -1,6 +1,6 @@
 services:
   koda-mcp:
-    image: ${KODA_MCP_IMAGE:-koda-mcp-security:0.3.3}
+    image: ${KODA_MCP_IMAGE:-koda-mcp-security:0.3.4}
     platform: linux/amd64
     user: "10001:10001"
     init: true
@@ -10,7 +10,10 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 512m
-    cpus: 1.0
+    # The installer sets both to 2 when Docker has two or more CPUs; docker rejects more CPUs than the host has.
+    cpus: ${KODA_MCP_CPUS:-1}
+    environment:
+      KODA_MCP_MAX_CONCURRENT_SCANS: "${KODA_MCP_CPUS:-1}"
     pids_limit: 64
     ports:
       - "127.0.0.1:8766:8766"

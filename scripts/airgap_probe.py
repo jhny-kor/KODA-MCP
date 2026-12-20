@@ -83,7 +83,7 @@ def probe(url: str, config_path: Path, token_path: Path) -> dict:
         return document["result"]
 
     initialized = rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                                    "clientInfo": {"name": "koda-airgap-doctor", "version": "0.3.3"}})
+                                    "clientInfo": {"name": "koda-airgap-doctor", "version": "0.3.4"}})
     headers["MCP-Protocol-Version"] = initialized["protocolVersion"]
     status, _, _ = request(url, headers, {"jsonrpc": "2.0", "method": "notifications/initialized"})
     if status not in (200, 202, 204):
