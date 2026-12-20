@@ -22,9 +22,11 @@ from urllib.parse import urlsplit
 
 from mcp.server import MCPServer
 from mcp.server.apps import Apps
+from mcp.server.mcpserver import Context
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
+from . import archive_scan
 from .comparison import compare_changed_files, generate_security_report
 from .contracts import (
     ChangedFile,
@@ -441,6 +443,10 @@ def _performance_audit_fields(structured: dict[str, Any]) -> dict[str, Any]:
         "check_ms": dict(check_ms),
         "peak_rss_bytes": peak_rss or None,
         "comparison_ms": comparison.get("performance_ms", {}),
+        # Which upload an archive scan read with the caller's credential (no file name: it is user content).
+        **({"archive": {key: archive.get(key) for key in ("file_id", "sha256", "size_bytes")},
+            "files_scanned": structured.get("files_scanned")}
+           if isinstance(archive := structured.get("archive"), dict) else {}),
     }
 
 
@@ -549,6 +555,11 @@ class _AuthenticatedApp:
             except IdentityProviderUnavailable:
                 await _send_json(send, 503, {"error": "identity_provider_unavailable"})
                 return
+            if token_id is not None:
+                # Lets the archive tool read the caller's own Open WebUI files with the caller's own rights.
+                scope[archive_scan.SCOPE_KEY] = archive_scan.Caller(
+                    self.openwebui.config.url, token, token_id.removeprefix("openwebui:"),
+                )
         if token_id is None:
             await _send_json(
                 send,
@@ -676,6 +687,10 @@ def _build_mcp_server() -> MCPServer:
         "For a scan summary follow next_action when present; no evaluation never means zero findings. "
         "Evidence steps are local observations, not a data-flow trace. For requested HTML, use format=html and return "
         "both report.html and report-detail.html together, preserving the original HTML."
+        " For a whole repository, never feed files one by one: ask the user to attach the repository archive "
+        "(for example the GitLab source code .zip or .tar.gz download) to the chat and call "
+        "koda_scan_uploaded_archive with the attached file id. Report files_scanned, files_skipped and coverage_gaps; "
+        "findings_total counts every finding even when only the top findings are returned."
     )
 
     def guidance(
@@ -754,13 +769,40 @@ def _build_mcp_server() -> MCPServer:
         )
         return _report_tool_result(response)
 
+    async def scan_archive(
+        ctx: Context,
+        file_id: str | None = None,
+        file_name: str | None = None,
+        path_prefix: str | None = None,
+        standard: StandardId = "sw-dev-security-49",
+        detail: archive_scan.ArchiveDetail = "full",
+        max_findings: int = 50,
+        total_timeout_seconds: float = archive_scan.DEFAULT_TIMEOUT_SECONDS,
+    ) -> archive_scan.ArchiveScanResponse:
+        """Scan a whole repository archive (.zip, .tar.gz, .tgz, .tar) the user attached in Open WebUI chat.
+        Pass the attached file's id from <attached_files>; without file_id the caller's newest uploaded archive is used.
+        path_prefix limits the scan to one folder. Returns counts for every finding and the highest-severity findings
+        with mapped criteria."""
+        http_request = ctx.request_context.request
+        caller = getattr(http_request, "scope", {}).get(archive_scan.SCOPE_KEY)
+        try:
+            request = archive_scan.ArchiveScanRequest(
+                file_id=file_id, file_name=file_name, path_prefix=path_prefix, standard=standard,
+                detail=detail, max_findings=max_findings, total_timeout_seconds=float(total_timeout_seconds),
+            )
+        except ValueError:
+            return archive_scan._rejected(str(uuid.uuid4()), archive_scan.ArchiveScanRequest(standard=standard),
+                                          "invalid_request")
+        return await archive_scan.scan_uploaded_archive(request, caller)
+
     server = MCPServer(name="KODA Security Advisory", version=MCP_SERVER_VERSION,
                        instructions=instructions, extensions=[apps])
     server.tool(name="koda_get_security_guidance", annotations=annotations, structured_output=True)(guidance)
     server.tool(name="koda_preflight", annotations=annotations, structured_output=True)(check_submission)
+    server.tool(name="koda_scan_uploaded_archive", annotations=annotations, structured_output=True)(scan_archive)
     for tool_name in (
         "koda_get_security_guidance", "koda_preflight", "koda_scan_changed_files",
-        "koda_compare_changed_files", "koda_generate_security_report",
+        "koda_compare_changed_files", "koda_generate_security_report", "koda_scan_uploaded_archive",
     ):
         tool = server._tool_manager.get_tool(tool_name)
         if tool is None:

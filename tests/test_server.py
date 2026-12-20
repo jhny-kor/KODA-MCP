@@ -362,7 +362,7 @@ class ServerTests(unittest.TestCase):
         tools = asyncio.run(server.list_tools())
         self.assertEqual({tool.name for tool in tools}, {
             "koda_get_security_guidance", "koda_preflight", "koda_scan_changed_files",
-            "koda_compare_changed_files", "koda_generate_security_report",
+            "koda_compare_changed_files", "koda_generate_security_report", "koda_scan_uploaded_archive",
         })
         for tool in tools:
             self.assertIsNotNone(tool.output_schema)

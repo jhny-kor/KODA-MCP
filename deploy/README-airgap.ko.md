@@ -192,14 +192,14 @@ PC 사용자가 자기 Open WebUI API 키(`sk-…`)를 Bearer로 보내게 하�
 | Server URL | 직접 연결 `http://koda-mcp:8766/mcp`, 또는 운영 HTTPS URL |
 | Auth | Bearer. `--openwebui-url`을 설정했다면 `Session`도 가능(사용자별 감사, 0.3.4) |
 | Key / Token | Bearer일 때 전용 **원본 토큰만**. `Bearer ` 접두어·digest 제외 |
-| Function Name Filter List | 비움. 제한하면 아래 다섯 도구 모두 포함 |
+| Function Name Filter List | 비움. 제한하면 아래 여섯 도구 모두 포함 |
 | Access | 실제 사용할 사용자·그룹에 접근 권한 부여 |
 
 ```text
-koda_preflight,koda_get_security_guidance,koda_scan_changed_files,koda_compare_changed_files,koda_generate_security_report
+koda_preflight,koda_get_security_guidance,koda_scan_changed_files,koda_compare_changed_files,koda_generate_security_report,koda_scan_uploaded_archive
 ```
 
-저장·연결 검증 후 **다섯 도구**가 모두 보여야 합니다. 빈 함수 필터에서 등록/호출이 실패할 때만 쉼표 하나 `,`를 넣고 저장·새로고침·새 채팅 순서로 재확인합니다. 이는 공식 문서의 빈 필터 파싱 문제 우회이며 명시적 도구명 목록과 다른 설정입니다. 연결을 활성화하고 새 채팅에서 도구를 선택합니다. 모델별 기본 도구를 쓰는 경우 해당 모델 설정도 확인합니다. 화면에서 ID 접두어가 붙거나 길이에 따라 도구명이 줄어들 수 있습니다. [공식 필터·도구명 설명](https://docs.openwebui.com/features/extensibility/mcp/#function-name-filter-list)
+저장·연결 검증 후 **여섯 도구**가 모두 보여야 합니다. 빈 함수 필터에서 등록/호출이 실패할 때만 쉼표 하나 `,`를 넣고 저장·새로고침·새 채팅 순서로 재확인합니다. 이는 공식 문서의 빈 필터 파싱 문제 우회이며 명시적 도구명 목록과 다른 설정입니다. 연결을 활성화하고 새 채팅에서 도구를 선택합니다. 모델별 기본 도구를 쓰는 경우 해당 모델 설정도 확인합니다. 화면에서 ID 접두어가 붙거나 길이에 따라 도구명이 줄어들 수 있습니다. [공식 필터·도구명 설명](https://docs.openwebui.com/features/extensibility/mcp/#function-name-filter-list)
 
 도구 목록이 보여도 실제 모델이 호출하지 않으면 해당 모델의 구조화된 tool calling·채팅 도구 활성화·사용자 권한을 확인합니다. [공식 도구 안내](https://docs.openwebui.com/features/extensibility/plugin/tools/)
 
@@ -304,7 +304,7 @@ Docker 이미지는 레이어를 공유하므로 삭제한 이미지의 표시 �
 
 단계·파일별 시간과 워커 최대 RSS는 `performance`/`performance_ms`로 확인합니다. LLM 도구 선택·답변 생성 시간과 구분합니다. 원본 코드와 파일 경로는 운영 성능 로그에 남기지 않습니다.
 
-설치 완료 기록에는 압축본 해시, 이미지 ID, 프로젝트명, health·진단 결과, Open WebUI 영구 연결 상태, 다섯 도구 목록, 실제 도구 호출 결과를 남깁니다. 내부 CA·Open WebUI 결과 카드·브라우저 파일 저장·실제 모델 호출은 배포 대상에서 직접 확인한 결과만 기록합니다. 확인하지 못한 항목은 `UNVERIFIED`로 남깁니다.
+설치 완료 기록에는 압축본 해시, 이미지 ID, 프로젝트명, health·진단 결과, Open WebUI 영구 연결 상태, 여섯 도구 목록, 실제 도구 호출 결과를 남깁니다. 내부 CA·Open WebUI 결과 카드·브라우저 파일 저장·실제 모델 호출은 배포 대상에서 직접 확인한 결과만 기록합니다. 확인하지 못한 항목은 `UNVERIFIED`로 남깁니다.
 
 ## 8. 연결망에서 새 반입본 생성
 

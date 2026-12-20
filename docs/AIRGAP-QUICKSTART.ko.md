@@ -66,13 +66,14 @@ PC 사용자가 별도 토큰 대신 자기 Open WebUI API 키(`sk-…`)를 쓰�
 | Function Name Filter List | 우선 비움. 빈 필터에서 오류일 때만 `,` 하나로 재시도 |
 | Access | 실제 사용할 사용자·그룹에 권한 부여 |
 
-연결 확인 후 다음 다섯 도구가 모두 보여야 합니다.
+연결 확인 후 다음 여섯 도구가 모두 보여야 합니다.
 
 1. `koda_preflight`
 2. `koda_get_security_guidance`
 3. `koda_scan_changed_files`
 4. `koda_compare_changed_files`
 5. `koda_generate_security_report`
+6. `koda_scan_uploaded_archive` (채팅에 첨부한 저장소 압축 파일 전체 검사, `Session` 인증 필요)
 
 저장 후 새 채팅에서 KODA 도구를 켜고 작은 파일의 경로와 전체 내용을 전달해 실제 검사를 요청합니다. 관리자 목록 조회·설치기의 직접 도구 호출 성공만으로 모델의 도구 선택·인자 생성까지 검증한 것은 아닙니다.
 

@@ -20,7 +20,7 @@
 ./install.sh --persist-openwebui
 ```
 
-설치기는 이미지 적재, 설정 생성·권한 검증, KODA 기동, 내부 health와 MCP 인증·다섯 도구 호출 점검을 수행합니다. 실제 Open WebUI HTTPS Origin과 컨테이너명을 입력합니다. `--persist-openwebui`는 기존 Compose를 확인해 공유 내부 네트워크용 추가 override를 만들고 **Open WebUI 서비스만 재생성**하는 옵션입니다. Compose 원본을 확인할 수 없으면 수동 반영이 필요한 상태로 남습니다. 이후 Open WebUI 재배포에는 생성된 `openwebui-compose.sh` 실행기를 사용합니다. Docker·Open WebUI·LLM은 미리 설치되어 있어야 하며, 관리자 화면의 MCP 등록·권한 부여와 실제 모델 호출 확인은 마지막에 수행합니다.
+설치기는 이미지 적재, 설정 생성·권한 검증, KODA 기동, 내부 health와 MCP 인증·여섯 도구 호출 점검을 수행합니다. 실제 Open WebUI HTTPS Origin과 컨테이너명을 입력합니다. `--persist-openwebui`는 기존 Compose를 확인해 공유 내부 네트워크용 추가 override를 만들고 **Open WebUI 서비스만 재생성**하는 옵션입니다. Compose 원본을 확인할 수 없으면 수동 반영이 필요한 상태로 남습니다. 이후 Open WebUI 재배포에는 생성된 `openwebui-compose.sh` 실행기를 사용합니다. Docker·Open WebUI·LLM은 미리 설치되어 있어야 하며, 관리자 화면의 MCP 등록·권한 부여와 실제 모델 호출 확인은 마지막에 수행합니다.
 
 기본 설치 위치는 `$HOME/koda-mcp/releases/0.3.4-<UTC시각>-<PID>`, 운영 설정은 각 릴리스의 `config/koda_mcp.json`입니다. raw token은 번들에 포함하지 않고 서버 설정에는 SHA-256 digest만 저장합니다. 실제 JSON은 UID `10001:10001`, mode `0400` regular file이며 설치기가 이 조건을 검증합니다. 기존 사용자 계정의 UID를 변경하지 않습니다.
 
@@ -73,6 +73,17 @@ python3 -m compileall -q src
 | `koda_scan_changed_files` | 제출한 전체 텍스트의 부분 정적 검사 |
 | `koda_compare_changed_files` | 수정 전후 전체 파일을 새로 검사하고 결과 비교 |
 | `koda_generate_security_report` | 수정 전후를 새로 검사하고 비교 결과와 보고서 본문 받기 |
+| `koda_scan_uploaded_archive` | 채팅에 첨부한 저장소 압축 파일(.zip, .tar.gz, .tgz, .tar) 전체 검사 |
+
+### 저장소 전체 검사
+
+저장소 전체는 파일 내용을 하나씩 보내지 않습니다. 사용자가 GitLab 등에서 받은 소스 압축 파일을 Open WebUI 채팅에 첨부하고 "첨부한 저장소를 KODA로 검사해줘"라고 요청하면, 모델이 첨부 파일 id로 `koda_scan_uploaded_archive`를 호출합니다. KODA는 그 사용자의 Open WebUI 인증(`Session` 또는 개인 `sk-` 키)으로 Open WebUI `/api/v1/files/{id}/content`에서 직접 받습니다. 따라서 파일 접근 권한은 Open WebUI가 판단하고, 원문이 모델 토큰을 거치지 않습니다. 서버 공용 Bearer 토큰으로 연결한 경우 `user_credential_required`를 반환합니다. `--openwebui-url` 설정이 필요합니다.
+
+- 호출한 사용자가 직접 올린 파일만 검사합니다. 관리자라도 다른 사용자의 파일은 `archive_not_found`입니다. `file_id`를 생략하면 그 사용자가 가장 최근에 올린 압축 파일을 사용하고, 응답의 `archive.name`·`created_at`으로 어떤 파일인지 확인할 수 있습니다. `path_prefix`로 한 폴더만 검사할 수 있습니다.
+- 압축 해제는 메모리 상한(448 MiB 주소 공간)을 둔 별도 프로세스에서 메모리로만 하며 디스크에 원래 경로로 풀지 않습니다. 링크, 상위 경로(`..`), `node_modules`·`vendor`·`dist`·`build`·`.git` 등 의존성·산출물 폴더, 512 KiB 초과 파일, 바이너리, 지원하지 않는 형식은 건너뛰고 `files_skipped`에 사유별 개수로 남깁니다.
+- 기본 한도는 압축 파일 64 MiB(`KODA_MCP_MAX_ARCHIVE_MB`, 1–128), 항목 10만 개(zip 중앙 디렉터리 32 MiB), 검사 파일 2만 개, 압축 해제 합계 1 GiB, 시간 120초(최대 140초)입니다. 한도에 걸리면 `execution_status=partial`과 `coverage_gaps`로 알립니다.
+- 응답은 전체 발견 수(`findings_total`), 심각도·규칙별 개수, 발견이 많은 파일, 상위 `max_findings`건(기본 50, 최대 200)입니다. 서버 전체에서 압축 검사는 한 번에 하나만 실행하고(그 외는 `busy`), 묶음마다 일반 검사 슬롯을 잡았다 놓으므로 다른 사용자의 단일 검사가 사이사이 실행됩니다.
+- Open WebUI 관리자 설정의 업로드 최대 크기(`rag.file.max_size`)와 허용 확장자에 zip·tar.gz가 막혀 있으면 첨부 자체가 거부됩니다.
 
 `koda_preflight`에는 `files`, 선택적인 `context_files`를 각각 `{path, size_bytes?}` 목록으로 보냅니다. 예를 들어 `{"files":[{"path":"service/package.json"}]}`을 보내면, 같은 디렉터리의 잠금 파일이 제출 목록에 없을 때 참고 파일 후보를 안내합니다. `ready`는 제출한 메타데이터가 경로·파일 수·신고한 크기 한도에 맞는다는 뜻입니다. 원문을 받지 않으므로 워커를 실행하지 않고 실제 크기·줄 길이·내용을 확인하지 않습니다. 결과의 검사 상태는 `coverage_status=not_evaluated`입니다. 잠금 파일 안내는 제출 목록에 한하며 저장소의 실제 유무를 확인하지 않습니다.
 

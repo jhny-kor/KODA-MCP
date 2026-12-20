@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 TOOLS = {
     "koda_preflight", "koda_get_security_guidance", "koda_scan_changed_files",
-    "koda_compare_changed_files", "koda_generate_security_report",
+    "koda_compare_changed_files", "koda_generate_security_report", "koda_scan_uploaded_archive",
 }
 RESULTS_UI_URI = "ui://koda/results.html"
 APP_MIME_TYPE = "text/html;profile=mcp-app"

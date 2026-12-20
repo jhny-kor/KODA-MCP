@@ -148,7 +148,7 @@ class OpenWebUIKeyTests(unittest.TestCase):
         for key, user_id in ((USER_KEY, "user-1"), (ADMIN_KEY, "admin-1")):
             status, body, log = self._list(app, key)
             self.assertEqual(status, 200, body)
-            self.assertEqual(len(json.loads(body)["result"]["tools"]), 5)
+            self.assertEqual(len(json.loads(body)["result"]["tools"]), 6)
             self.assertEqual(json.loads(log.strip().splitlines()[-1])["token_id"], f"openwebui:{user_id}")
             self.assertNotIn(key, log)
 
