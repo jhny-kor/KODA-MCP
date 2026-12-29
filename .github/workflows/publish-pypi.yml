@@ -2,6 +2,11 @@ name: Publish to PyPI
 
 on:
   workflow_dispatch:
+    inputs:
+      post:
+        description: 'Optional documentation post-release number (e.g. 1 for .post1)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       release: true
+      pypi_post: ${{ inputs.post }}
 
   build:
     needs: verify
@@ -31,13 +37,15 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           python -m pip install --only-binary=:all: build==1.6.1 setuptools==84.2.1 wheel==0.48.0
+          python -I .github/release.py --prepare
           python -m build --no-isolation
           test -f "dist/koda_mcp_security-$RELEASE_VERSION.tar.gz"
           python -m pip install --only-binary=:all: --require-hashes -r requirements-linux-amd64-py312.lock
           python -m pip install --no-deps "dist/koda_mcp_security-$RELEASE_VERSION-py3-none-any.whl"
           python -m pip check
-          test "$(koda-mcp-security --version)" = "koda-mcp-security $RELEASE_VERSION"
-          koda --help
+          test "$(python -I -c 'import importlib.metadata as m; print(m.version("koda-mcp-security"))')" = "$RELEASE_VERSION"
+          test "$(koda-mcp-security --version)" = "koda-mcp-security ${RELEASE_VERSION%%.post*}"
+          test "$(koda --version)" = "koda ${RELEASE_VERSION%%.post*}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-distributions

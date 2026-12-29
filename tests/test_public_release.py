@@ -143,3 +143,72 @@ class ActionTests(unittest.TestCase):
         self.assertIn("After", report)
         self.assertIn("truncated", report)
         self.assertEqual(report, self.summary.read_text(encoding="utf-8"))
+
+
+@unittest.skipUnless((ROOT / ".github/release.py").is_file() and sys.version_info >= (3, 11)
+                     and shutil.which("git"), "requires the public release workflow, tomllib and git")
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.project = self.root / "pyproject.toml"
+        self.project.write_text('[project]\nversion = "1.2.3"\nreadme = "README.md"\n', encoding="utf-8")
+        self.source = self.root / "src" / "example.py"
+        self.source.parent.mkdir()
+        self.source.write_text('VERSION = "1.2.3"\n', encoding="utf-8")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "release")
+        self.git("tag", "v1.2.3")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Example", "-c", "user.email=test@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args],
+            cwd=self.root, text=True,
+        ).strip()
+
+    def release(self, post="", *, prepare="", success=True):
+        output = self.root / "output"
+        output.unlink(missing_ok=True)
+        env = dict(os.environ, GITHUB_SHA=self.git("rev-parse", "HEAD"), GITHUB_OUTPUT=str(output),
+                   PYPI_POST=post, RELEASE_VERSION=prepare)
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / ".github/release.py"), *(["--prepare"] if prepare else [])],
+            cwd=self.root, env=env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        if prepare or not success:
+            self.assertFalse(output.exists())
+        else:
+            suffix = f".post{post}" if post else ""
+            self.assertEqual(output.read_text(encoding="utf-8"), f"version=1.2.3{suffix}\n")
+
+    def test_post_requires_its_own_tag_and_only_updates_build_metadata(self):
+        self.release()
+        self.project.write_text(self.project.read_text().replace("README", "PYPI"), encoding="utf-8")
+        self.git("commit", "-qam", "new description")
+        self.release(success=False)
+        self.release("1", success=False)
+        self.git("tag", "-a", "v1.2.3.post1", "-m", "post")
+        self.release("1")
+        original = self.project.read_text()
+        self.release(prepare="1.2.3.post1")
+        self.assertEqual(self.project.read_text(), original.replace("1.2.3", "1.2.3.post1"))
+        self.assertEqual(self.source.read_text(), 'VERSION = "1.2.3"\n')
+
+    def test_rejects_invalid_numbers_runtime_and_dependency_changes(self):
+        for post in ("0", "01", "-1", "1\nversion=2"):
+            self.release(post, success=False)
+            self.release(prepare=f"1.2.3.post{post}", success=False)
+        self.source.write_text("changed = True\n", encoding="utf-8")
+        self.git("commit", "-qam", "runtime change")
+        self.git("tag", "v1.2.3.post1")
+        self.release("1", success=False)
+        self.git("checkout", "v1.2.3", "--", "src")
+        with self.project.open("a", encoding="utf-8") as stream:
+            stream.write('dependencies = ["example"]\n')
+        self.git("commit", "-qam", "dependency change")
+        self.git("tag", "v1.2.3.post2")
+        self.release("2", success=False)

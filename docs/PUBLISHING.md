@@ -4,7 +4,7 @@ The public Docker image runs the stdio server. The existing [offline deployment]
 
 ## Use the GitHub Action in another repository
 
-Use a trusted version of KODA. Replace the example release tag below with its reviewed full commit SHA for an immutable reference. The example requires the release tag to exist in the published repository.
+Use a trusted version of KODA. For an immutable reference, replace `v0.4.0` with the reviewed [release commit](https://github.com/jhny-kor/KODA-MCP/commit/6bfa10316d2b97f110e81213c9fd60bbedf4ad8b).
 
 ```yaml
 name: KODA review
@@ -81,7 +81,7 @@ The GitHub README uses local paths so the offline bundle can open its guides. Py
 2. Protect `main`, release tags and the `pypi`, `ghcr` and `github-pages` environments. Restrict environment deployments to `main` and configure reviewers as appropriate. The workflows themselves do not configure environment protection rules.
 3. For a new package, add a [pending PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/). Use project `koda-mcp-security`, owner `jhny-kor`, repository `KODA-MCP`, workflow `publish-pypi.yml` and environment `pypi`. For an existing package, configure the publisher in project settings. The publish job requests a short-lived [OIDC identity](https://docs.pypi.org/trusted-publishers/using-a-publisher/).
 4. Enable GitHub Actions as the [Pages publishing source](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages). Check that `site/` contains only the intended public demonstration and synthetic examples.
-5. After approval, tag the reviewed `main` commit as `v<version>`, such as `v0.4.0`. Push that tag. Each package workflow requires the stable version in `pyproject.toml` to match a tag pointing at the dispatched `main` commit. Dispatch from `main` while the tag and branch still match.
+5. After approval, tag the reviewed `main` commit as `v<version>`, such as `v0.4.0`. Push that tag. For a regular release, both package workflows require the stable version in `pyproject.toml` to match a tag pointing at the dispatched `main` commit. Dispatch from `main` while the tag and branch still match.
 
 Publishing is manual. Select each approved workflow in Actions or use the corresponding command.
 
@@ -91,16 +91,27 @@ Publishing is manual. Select each approved workflow in Actions or use the corres
 | Publish to GHCR | `gh workflow run publish-docker.yml --ref main` | Linux amd64 and arm64 under the version and `latest` tags |
 | Publish sample reports | `gh workflow run pages.yml --ref main` | Static files from `site/` only, independent of the package tag |
 
+### Publish a documentation correction on PyPI
+
+The PyPI distribution `0.4.0.post1` updates the package description and links for engine `0.4.0`. The GitHub release, offline bundle, Action and GHCR image remain at `0.4.0`. The two commands report the engine version. Check the distribution with `python -m pip show koda-mcp-security` in the installation environment.
+
+For a [post-release](https://packaging.python.org/en/latest/specifications/version-specifiers/#post-releases), keep the base version in `pyproject.toml` and `src/koda_mcp/__init__.py`. Review the description, push an annotated `v<base>.post<N>` tag on the exact `main` commit, then dispatch only the PyPI workflow with the positive integer `post` input. For example, `gh workflow run publish-pypi.yml --ref main -f post=1` selects `0.4.0.post1` when the base is `0.4.0`. Each version can be published once.
+
+[The release check](../.github/release.py) requires the base tag in the commit history and rejects changes to runtime sources, packaging settings outside the description and links, locked requirements or license files. The build sets the distribution version in its temporary checkout. Compare the published wheel and source archive with the workflow artifacts, then compare their runtime files, entry points and dependencies with the original release. Update client pins, release notes and the Pages example after the new version is available.
+
+### Verify the public channels
+
 For each run, check the deployed commit and the completed job logs. A successful push to GHCR can still leave a new package private. Check its [package settings](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) and make it public only when release visibility is approved. Verify anonymous access from a clean Docker profile and check the published versions.
 
 ```sh
 version=0.4.0
+distribution=0.4.0.post1
 image="ghcr.io/jhny-kor/koda-mcp:$version"
 profile="$(mktemp -d)"
 docker --config "$profile" pull "$image"
 docker buildx imagetools inspect "$image"
 docker run --rm --network none "$image" --version
-uvx --refresh "koda-mcp-security@$version" --version
+uvx --refresh "koda-mcp-security@$distribution" --version
 curl -fsSL https://jhny-kor.github.io/KODA-MCP/ -o /dev/null
 ```
 
