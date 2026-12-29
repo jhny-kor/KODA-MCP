@@ -1,10 +1,14 @@
-# KODA MCP Security Reference Contract (0.3.0)
+# KODA MCP Security Reference Contract (0.4.0)
 
 ## Purpose and surface
 
-Developers and security reviewers use five bearer-authenticated Streamable HTTP MCP tools from Open WebUI. The server scans only the complete text files supplied by the caller. Explicit reference files provide context without being independently scanned. An optional MCP App shows the same structured results inside a supporting host; text results stay available to all hosts. No repository access, Git diff ingestion, stored scan history or additional runtime service is required.
+The authenticated Open WebUI service exposes six tools over Streamable HTTP. It accepts complete text supplied by the caller and can retrieve the signed-in user's own attachment from the configured Open WebUI. It never accepts a server filesystem root. Authentication, private networking and startup order are unchanged.
 
-## Tools and inputs
+The local stdio server exposes the five common tools. It has no HTTP listener, Open WebUI credential or upload tool. Only an operator-supplied `--root PROJECT` enables a sixth tool, `koda_scan_local`. This tool accepts a project-relative target, a boolean `git_diff` (HEAD against the working tree at the root), a standard and a maximum of 1–200 findings. It returns the same bounded batch result shape as archive scans. Inputs may include ignored files when scanning directories directly. Git mode includes tracked and non-ignored untracked files. Use trusted standalone checkouts with local Git metadata. Treat results and filenames as sensitive, untrusted data.
+
+The `koda` CLI supports preflight, guidance, local scans, and Git comparisons. Reports are written only at the user's request. Its SARIF reflects current findings only. Action jobs consume the CLI and operate on local, checked-out data. See the [local guide](README.md) for limits and exit codes. An optional MCP App shows results in compatible clients.
+
+## HTTP tools and inputs
 
 | Tool | Input | Output |
 | --- | --- | --- |
@@ -36,9 +40,9 @@ Comparison defaults are `queue_timeout_seconds=2` (range 0–10) and `total_time
 11. Report `full` includes detailed comparison and body; `report` includes compact comparison and body; `summary` omits all documents and skips rendering. Markdown retains the comparison report. HTML reuses the KODA Linux source report renderer to return linked `report.html` and `report-detail.html` bodies, with explicit MCP scope and comparison evidence. Escape all untrusted content and keep the artifacts offline. Report generation is bounded and oversized HTML is omitted with an explicit status.
 12. Generate reports by fresh inspection of supplied snapshots, without accepting caller-authored findings as authoritative. Return body strings instead of saving server-side reports or result IDs.
 13. Record phase/file/check timings and worker peak RSS when available. Keep raw source, file paths and tokens out of performance/audit logs.
-14. Preserve bearer authentication, exact Host/HTTPS Origin checks, request/output bounds, isolated ephemeral workers, cleanup and closed-network operation.
+14. For HTTP, preserve bearer authentication, exact Host/HTTPS Origin checks, request/output bounds, isolated ephemeral workers, cleanup and closed-network operation.
 15. Show verified, bounded evidence steps anchored to submitted paths. A matched location or a missing reference in the submitted snapshot does not establish a cross-function data-flow trace.
-16. MCP Apps uses a static, authenticated `ui://koda/results.html` resource with no remote assets or tool calls. A supporting host can render the existing findings and download the returned documents; preserve the normal MCP text and JSON results for other hosts. Distinguish local protocol/browser verification from rendering on the installed Open WebUI version.
+16. MCP Apps uses a static, transport-scoped `ui://koda/results.html` resource with no remote assets or tool calls. A supporting host can render the existing findings and download the returned documents; preserve the normal MCP text and JSON results for other hosts. Distinguish local protocol/browser verification from rendering on the installed Open WebUI version.
 
 ## Deployment and acceptance
 
@@ -53,8 +57,8 @@ Fresh validation must cover contracts, comparison scopes/ambiguity, failed/trunc
 ## Non-goals
 
 - Formal security certification or proof of complete remediation.
-- Full-project, runtime, DAST, CVE/dependency resolution or repository-wide Git analysis.
-- Runtime external API calls or a dependency update service.
+- Complete project coverage, runtime analysis, DAST, CVE resolution, remote clones or Git history crawling.
+- External analysis APIs or a dependency update service. Only the HTTP integration uses the configured Open WebUI API.
 - Returning unredacted secrets or preserving original source/report history.
 - Installing Docker, Open WebUI or LLMs; writing Open WebUI management DB entries.
 - Global Docker daemon changes, volume deletion or entire-stack replacement.

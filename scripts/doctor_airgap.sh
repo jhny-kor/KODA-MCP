@@ -7,7 +7,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --install-dir) [ "$#" -ge 2 ] || exit 2; INSTALL_DIR="$2"; shift 2;;
         --allow-emulation) ALLOW_EMULATION=1; shift;;
-        --help|-h) printf '%s\n' 'Usage: ./doctor.sh [--install-dir PATH] [--allow-emulation]' 'Runs health, HTTP boundaries, authenticated MCP list + five tools, and Open WebUI network checks. No restarts.'; exit 0;;
+        --help|-h) printf '%s\n' 'Usage: ./doctor.sh [--install-dir PATH] [--allow-emulation]' 'Runs health, HTTP boundaries, authenticated MCP list + six tools, and Open WebUI network checks. No restarts.'; exit 0;;
         *) printf 'Unknown option: %s\n' "$1" >&2; exit 2;;
     esac
 done

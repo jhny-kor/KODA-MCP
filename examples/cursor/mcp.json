@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "koda": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0", "koda-mcp-security"]
+    }
+  }
+}

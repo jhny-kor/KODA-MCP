@@ -1,0 +1,2 @@
+# Source packages contain the runtime, not checkout-only integration tests.
+prune tests

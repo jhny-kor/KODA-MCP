@@ -1,0 +1,99 @@
+name: Test KODA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    outputs:
+      version:
+        value: ${{ jobs.tag.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Parse PR sources without importing or installing them
+        run: |
+          python3 -I - <<'PY'
+          import subprocess
+          from pathlib import Path
+          for name in subprocess.check_output(["git", "ls-files", "-z", "*.py"]).split(b"\0"):
+              if name:
+                  path = Path(name.decode("utf-8"))
+                  if not path.is_symlink():
+                      compile(path.read_bytes(), str(path), "exec")
+          PY
+
+  test:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install locked runtime
+        if: matrix.python == '3.12'
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-linux-amd64-py312.lock
+      - name: Install package and verify entry points
+        run: |
+          python -m pip install .
+          python -m pip check
+          koda-mcp-security --version
+          koda --help
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Check the Docker runtime
+        if: matrix.python == '3.12'
+        run: |
+          docker build -f deploy/Dockerfile.public -t koda:ci .
+          docker run --rm --network none --read-only --tmpfs /tmp koda:ci --version
+
+  tag:
+    if: inputs.release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a stable version tagged at this main commit
+        id: check
+        run: |
+          python3 -I - <<'PY'
+          import os, re, subprocess, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              raise SystemExit("Expected a stable major.minor.patch version")
+          commit = subprocess.check_output(["git", "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"], text=True)
+          if commit.strip() != os.environ["GITHUB_SHA"]:
+              raise SystemExit("The version tag must match this main commit")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+          PY

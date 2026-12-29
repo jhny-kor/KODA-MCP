@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -257,7 +257,7 @@ def _resolve_file(caller: Caller, request: ArchiveScanRequest, deadline: float) 
                 break
     if not candidates:
         raise _ArchiveError("archive_not_found")
-    return max(candidates, key=lambda item: item.get("created_at") if isinstance(item.get("created_at"), int) else 0)
+    return max(candidates, key=lambda item: item["created_at"] if isinstance(item.get("created_at"), int) else 0)
 
 
 def _download(caller: Caller, item: dict[str, Any], deadline: float) -> tuple[bytes, str]:
@@ -336,7 +336,7 @@ def _members(data: bytes, archive_format: str, name: str, budget: dict[str, int]
         return
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
         while (member := archive.next()) is not None:
-            archive.members.clear()  # tarfile otherwise keeps every header it has read
+            archive.members.clear()  # type: ignore[attr-defined]  # tarfile caches every header
             # Skipped members are still decompressed to reach the next header, so they count too.
             budget["uncompressed"] += member.size
             if budget["uncompressed"] > MAX_UNCOMPRESSED_BYTES:
@@ -547,7 +547,9 @@ def _read_archive(conn: Any, archive_format: str, name: str, prefix: str | None)
 def _start_reader(data: bytes, archive_format: str, name: str, prefix: str | None) -> tuple[Any, Any]:
     context = multiprocessing.get_context(scan_service.WORKER_START_METHOD)
     parent, child = context.Pipe()
-    reader = context.Process(target=_read_archive, args=(child, archive_format, name, prefix), daemon=True)
+    reader = context.Process(  # type: ignore[attr-defined]
+        target=_read_archive, args=(child, archive_format, name, prefix), daemon=True,
+    )
     reader.start()
     child.close()
     try:
@@ -564,7 +566,7 @@ def _receive(receiver: Any, timeout: float) -> Any:
 
 def _batch_files(batch: Any) -> list[scan_service._ValidatedFile]:
     """Check the reader's output again: it parsed untrusted input, so it is not trusted either."""
-    files = []
+    files: list[scan_service._ValidatedFile] = []
     seen = set()
     total = 0
     for path, text in batch:
@@ -590,11 +592,11 @@ def _apply_stats(state: _Collected, stats: Any) -> None:
 
 
 def _rejected(request_id: str, request: ArchiveScanRequest, error_code: str, status: str = "rejected") -> ArchiveScanResponse:
-    return ArchiveScanResponse(
-        request_id=request_id, execution_status=status, coverage_status="not_evaluated", error_code=error_code,
-        selected_standard=request.standard, path_prefix=request.path_prefix, coverage_gaps=["not_evaluated"],
-        engine=scan_service._engine(),
-    )
+    return ArchiveScanResponse.model_validate({
+        "request_id": request_id, "execution_status": status, "coverage_status": "not_evaluated", "error_code": error_code,
+        "selected_standard": request.standard, "path_prefix": request.path_prefix, "coverage_gaps": ["not_evaluated"],
+        "engine": scan_service._engine(),
+    })
 
 
 async def scan_uploaded_archive(request: ArchiveScanRequest, caller: Caller | None) -> ArchiveScanResponse:
@@ -607,11 +609,30 @@ async def scan_uploaded_archive(request: ArchiveScanRequest, caller: Caller | No
             request = request.model_copy(update={"path_prefix": scan_service._normalize_path(request.path_prefix.strip("/"))})
         except (scan_service._InvalidFileSet, UnicodeError):
             return _rejected(request_id, request, "invalid_request")
+
+    async def load(deadline: float, threads: list[asyncio.Future[Any]]) -> tuple[bytes, str, dict[str, Any]]:
+        item = await _in_thread(threads, _resolve_file, caller, request, deadline)
+        data, name = await _in_thread(threads, _download, caller, item, deadline)
+        return data, name, item
+
+    return await _scan_archive(request, load, request_id, started)
+
+
+_ArchiveLoader = Callable[[float, list[asyncio.Future[Any]]], Awaitable[tuple[bytes, str, dict[str, Any]]]]
+
+
+async def _scan_archive(
+    request: ArchiveScanRequest,
+    load: _ArchiveLoader,
+    request_id: str,
+    started: float,
+) -> ArchiveScanResponse:
+    """Keep both uploaded and explicitly selected local archives under the same lock and reader limits."""
     if not _ARCHIVE_LOCK.acquire(blocking=False):
         return _rejected(request_id, request, "busy", "busy")
     threads: list[asyncio.Future[Any]] = []
     try:
-        return await _scan(request, caller, request_id, started, threads)
+        return await _scan(request, load, request_id, started, threads)
     except _ArchiveError as exc:
         return _rejected(request_id, request, exc.error_code,
                          "failed" if exc.error_code == "identity_provider_unavailable" else "rejected")
@@ -653,32 +674,25 @@ def _sort_key(item: ScanFinding) -> tuple[int, int, str, int]:
     return _SEVERITY_ORDER.get(item.severity, 9), _STATUS_ORDER.get(item.verification_status, 9), item.path, item.line or 0
 
 
-async def _scan(request: ArchiveScanRequest, caller: Caller, request_id: str, started: float,
-                threads: list[asyncio.Future[Any]]) -> ArchiveScanResponse:
+async def _scan(
+    request: ArchiveScanRequest,
+    load: _ArchiveLoader,
+    request_id: str,
+    started: float,
+    threads: list[asyncio.Future[Any]],
+) -> ArchiveScanResponse:
     phases: dict[str, float] = {}
     deadline = started + request.total_timeout_seconds
-    item = await _in_thread(threads, _resolve_file, caller, request, deadline)
-    data, name = await _in_thread(threads, _download, caller, item, deadline)
+    data, name, item = await load(deadline, threads)
     phases["download"] = (time.monotonic() - started) * 1000
     archive_format = _archive_format(data)
     created_at = item.get("created_at")
     info = ArchiveInfo(file_id=item["id"], name=name, format=archive_format, size_bytes=len(data),
                        created_at=created_at if isinstance(created_at, int) else None,
                        sha256=hashlib.sha256(data).hexdigest())
+    totals = _BatchScan(request, request_id, started)
     state = _Collected()
-    # Only counters and the top findings are kept: a repository can produce far more findings than fit in memory.
-    top: list[ScanFinding] = []
-    keep = request.max_findings if request.detail == "full" else 0
-    severity_counts: Counter[str] = Counter()
-    rule_counts: Counter[str] = Counter()
-    per_file: Counter[str] = Counter()
-    unevaluated: list[UnevaluatedFile] = []
-    unevaluated_count = 0
-    gaps: set[str] = set()
-    files_scanned = 0
-    failed_files: Counter[str] = Counter()
-    batches = failed = 0
-    lower_bound = budget_exhausted = deleted = False
+    budget_exhausted = False
     read_error: str | None = None
     scan_started = time.monotonic()
     reader, receiver = await _in_thread(threads, _start_reader, data, archive_format, name, request.path_prefix)
@@ -704,85 +718,135 @@ async def _scan(request: ArchiveScanRequest, caller: Caller, request_id: str, st
                 # The reader died (for example killed for memory) or sent something malformed.
                 read_error = "archive_unreadable"
                 break
-            remaining = deadline - time.monotonic()
-            async with scan_service.scan_admission(max(0.0, min(30.0, remaining - 5))) as slot:
-                if not slot:
-                    gaps.add("archive_scan_waited_for_busy_server")
-                    budget_exhausted = True
-                    break
-                batches += 1
-                result = await scan_service._scan_admitted(
-                    ChangedFilesRequest(files=[], standard=request.standard), files, [], f"{request_id}-{batches}",
-                    max(1.0, min(scan_service.SCAN_TIMEOUT_SECONDS, deadline - time.monotonic() - 3)), {},
-                )
-            deleted = deleted or result.temporary_source_state == "deleted"
-            if result.execution_status != "completed":
-                failed += 1
-                failed_files[f"batch_{result.execution_status}"] += len(files)
-                continue
-            files_scanned += len(files)
-            for finding in result.findings:
-                severity_counts[finding.severity] += 1
-                rule_counts[finding.rule_id] += 1
-                per_file[finding.path] += 1
-            top = sorted([*top, *result.findings], key=_sort_key)[:keep]
-            unevaluated_count += len(result.unevaluated_files)
-            unevaluated += result.unevaluated_files[: max(0, LISTED_UNEVALUATED - len(unevaluated))]
-            gaps.update(gap for gap in result.coverage_gaps if gap != "findings_truncated")
-            lower_bound = lower_bound or result.findings_truncated
+            if not await totals.add(files):
+                budget_exhausted = True
+                break
     finally:
         receiver.close()
         if reader.is_alive():
             reader.kill()
         reader.join(2)  # synchronous on purpose: a cancelled await must not leave a zombie behind
-    if read_error is not None:
-        if not batches:
-            raise _ArchiveError(read_error if read_error in {"archive_too_large", "archive_unreadable"} else "archive_unreadable")
-        gaps.add("archive_read_stopped_early")
-    state.skipped.update(failed_files)
     phases["scan"] = (time.monotonic() - scan_started) * 1000
-    findings_total = sum(severity_counts.values())
-    for kept in [*top, *unevaluated]:
-        kept.path = _inside(kept.path, state.wrapper)
-    per_file = Counter({_inside(path, state.wrapper): count for path, count in per_file.items()})
-    if budget_exhausted:
-        gaps.add("archive_scan_time_budget_exhausted")
-    if state.exhausted:
-        gaps.add("archive_file_limit_reached")
-    if state.skipped:
-        gaps.add("archive_entries_skipped")
-    if lower_bound:
-        gaps.add("finding_counts_are_lower_bounds")
-    phases["total"] = (time.monotonic() - started) * 1000
-    complete = not (budget_exhausted or state.exhausted or failed or read_error)
-    return ArchiveScanResponse(
-        request_id=request_id,
-        execution_status="completed" if complete else "partial",
-        coverage_status="partial" if files_scanned else "not_evaluated",
-        selected_standard=request.standard,
-        archive=info.model_copy(update={"stripped_top_directory": state.wrapper}),
-        path_prefix=request.path_prefix,
-        entries_examined=state.entries,
-        files_scanned=files_scanned,
-        files_skipped=dict(state.skipped),
-        skipped_extensions=dict(state.extensions.most_common(15)),
-        batches=batches,
-        batches_failed=failed,
-        severity_counts=dict(severity_counts),
-        rule_counts=dict(rule_counts.most_common()),
-        top_files=[FileFindingCount(path=path, findings=count) for path, count in per_file.most_common(20)],
-        findings_total=findings_total,
-        findings_total_is_lower_bound=lower_bound,
-        findings=top,
-        findings_truncated=len(top) < findings_total,
-        unevaluated_file_count=unevaluated_count,
-        unevaluated_files=unevaluated,
-        coverage_gaps=sorted(gaps | ({"not_evaluated"} if not files_scanned else set())),
-        temporary_source_state="deleted" if deleted else "not_created",
-        standard_references=[
-            StandardReference.model_validate(reference)
-            for reference in scan_service._standard_references_for_rules(set(rule_counts), request.standard)
-        ],
-        engine=scan_service._engine(),
-        performance=ScanPerformance(phase_ms=phases),
-    )
+    return totals.finish(state, phases, budget_exhausted, info, read_error)
+
+
+@dataclass
+class _BatchScan:
+    """Bounded running totals shared by archive and local directory/Git scans."""
+
+    request: ArchiveScanRequest
+    request_id: str
+    started: float
+    top: list[ScanFinding] = field(default_factory=list)
+    severity_counts: Counter[str] = field(default_factory=Counter)
+    rule_counts: Counter[str] = field(default_factory=Counter)
+    per_file: Counter[str] = field(default_factory=Counter)
+    unevaluated: list[UnevaluatedFile] = field(default_factory=list)
+    unevaluated_count: int = 0
+    # Git comparison needs to exclude paths even when the response omits their coverage records.
+    omitted_paths: set[str] | None = None
+    gaps: set[str] = field(default_factory=set)
+    files_scanned: int = 0
+    failed_files: Counter[str] = field(default_factory=Counter)
+    batches: int = 0
+    failed: int = 0
+    lower_bound: bool = False
+    deleted: bool = False
+
+    async def add(self, files: list[scan_service._ValidatedFile]) -> bool:
+        """Scan one validated batch. False stops admission after the overall time budget runs out."""
+        deadline = self.started + self.request.total_timeout_seconds
+        remaining = deadline - time.monotonic()
+        if remaining < 5:
+            return False
+        async with scan_service.scan_admission(min(30.0, remaining - 5)) as slot:
+            if not slot:
+                self.gaps.add("archive_scan_waited_for_busy_server")
+                return False
+            self.batches += 1
+            result = await scan_service._scan_admitted(
+                ChangedFilesRequest(files=[], standard=self.request.standard), files, [],
+                f"{self.request_id}-{self.batches}",
+                max(1.0, min(scan_service.SCAN_TIMEOUT_SECONDS, deadline - time.monotonic() - 3)), {},
+            )
+        self.deleted = self.deleted or result.temporary_source_state == "deleted"
+        if result.execution_status != "completed":
+            self.failed += 1
+            self.failed_files[f"batch_{result.execution_status}"] += len(files)
+            return True
+        self.files_scanned += len(files)
+        for finding in result.findings:
+            self.severity_counts[finding.severity] += 1
+            self.rule_counts[finding.rule_id] += 1
+            self.per_file[finding.path] += 1
+        keep = self.request.max_findings if self.request.detail == "full" else 0
+        self.top = sorted([*self.top, *result.findings], key=_sort_key)[:keep]
+        self.unevaluated_count += len(result.unevaluated_files)
+        slots = max(0, LISTED_UNEVALUATED - len(self.unevaluated))
+        self.unevaluated += result.unevaluated_files[:slots]
+        if self.omitted_paths is not None:
+            self.omitted_paths.update(item.path for item in result.unevaluated_files[slots:])
+        self.gaps.update(gap for gap in result.coverage_gaps if gap != "findings_truncated")
+        self.lower_bound = self.lower_bound or result.findings_truncated
+        return True
+
+    def finish(
+        self,
+        state: _Collected,
+        phases: dict[str, float],
+        budget_exhausted: bool,
+        info: ArchiveInfo | None = None,
+        read_error: str | None = None,
+    ) -> ArchiveScanResponse:
+        if read_error is not None:
+            if not self.batches:
+                raise _ArchiveError(read_error if read_error in {"archive_too_large", "archive_unreadable"} else "archive_unreadable")
+            self.gaps.add("archive_read_stopped_early")
+        state.skipped.update(self.failed_files)
+        findings_total = sum(self.severity_counts.values())
+        retained: list[ScanFinding | UnevaluatedFile] = [*self.top, *self.unevaluated]
+        for kept in retained:
+            kept.path = _inside(kept.path, state.wrapper)
+        per_file = Counter({_inside(path, state.wrapper): count for path, count in self.per_file.items()})
+        source = "archive" if info else "local"
+        if budget_exhausted:
+            self.gaps.add(f"{source}_scan_time_budget_exhausted")
+        if state.exhausted:
+            self.gaps.add(f"{source}_file_limit_reached")
+        if state.skipped:
+            self.gaps.add(f"{source}_entries_skipped")
+        if self.lower_bound:
+            self.gaps.add("finding_counts_are_lower_bounds")
+        phases["total"] = (time.monotonic() - self.started) * 1000
+        complete = not (budget_exhausted or state.exhausted or self.failed or read_error)
+        return ArchiveScanResponse(
+            request_id=self.request_id,
+            execution_status="completed" if complete else "partial",
+            coverage_status="partial" if self.files_scanned else "not_evaluated",
+            selected_standard=self.request.standard,
+            archive=info.model_copy(update={"stripped_top_directory": state.wrapper}) if info else None,
+            path_prefix=self.request.path_prefix,
+            entries_examined=state.entries,
+            files_scanned=self.files_scanned,
+            files_skipped=dict(state.skipped),
+            skipped_extensions=dict(state.extensions.most_common(15)),
+            batches=self.batches,
+            batches_failed=self.failed,
+            severity_counts=dict(self.severity_counts),
+            rule_counts=dict(self.rule_counts.most_common()),
+            top_files=[FileFindingCount(path=path, findings=count) for path, count in per_file.most_common(20)],
+            findings_total=findings_total,
+            findings_total_is_lower_bound=self.lower_bound,
+            findings=self.top,
+            findings_truncated=len(self.top) < findings_total,
+            unevaluated_file_count=self.unevaluated_count,
+            unevaluated_files=self.unevaluated,
+            coverage_gaps=sorted(self.gaps | ({"not_evaluated"} if not self.files_scanned else set())),
+            temporary_source_state="deleted" if self.deleted else "not_created",
+            standard_references=[
+                StandardReference.model_validate(reference)
+                for reference in scan_service._standard_references_for_rules(set(self.rule_counts), self.request.standard)
+            ],
+            engine=scan_service._engine(),
+            performance=ScanPerformance(phase_ms=phases),
+        )

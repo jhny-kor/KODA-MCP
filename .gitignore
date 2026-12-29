@@ -12,3 +12,4 @@ config/koda_mcp.json
 *.visual-check.json
 *.visual-check.html
 *.visual-check.*.png
+*.delivery.json

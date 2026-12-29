@@ -65,7 +65,11 @@ def validate_wheels(wheelhouse: Path, lock: Path) -> None:
 def copy_tree(source: Path, destination: Path) -> None:
     for path in regular_files(source):
         relative = path.relative_to(source)
-        if path.suffix in {".pyc", ".pyo"} or path.name in {"koda_mcp.json", ".env", "client-token.txt"}:
+        if (any(part.endswith(".egg-info") for part in relative.parts)
+                or path.name.endswith(".delivery.json")
+                or path.suffix.lower() in {".pyc", ".pyo", ".env", ".key", ".pem", ".p12", ".pfx"}
+                or path.name.startswith(".env.")
+                or path.name in {"koda_mcp.json", ".env", "client-token.txt"}):
             continue
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,11 +127,11 @@ def build(repo: Path, output: Path, wheelhouse: Path, image_override: str | None
         metadata.mkdir(parents=True)
         for name in ["src", "scripts", "tests", "docs", "deploy"]:
             copy_tree(repo / name, source / name)
-        for name in ["pyproject.toml", "README.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", LOCK]:
+        for name in ["pyproject.toml", "README.md", "README.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt", LOCK]:
             shutil.copy2(repo / name, source / name)
         write_manifest(source, metadata / "SOURCE.sha256")
         source_hash = digest(metadata / "SOURCE.sha256")
-        for name in ["README.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]:
+        for name in ["README.md", "README.ko.md", "SPEC.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]:
             shutil.copy2(repo / name, bundle / name)
         (bundle / "README-airgap.ko.md").write_text("# 폐쇄망 설치·운영 안내\n\n[최신 운영 문서](deploy/README-airgap.ko.md)를 따릅니다. 처음 반입하면 [빠른 설치](docs/AIRGAP-QUICKSTART.ko.md)를 엽니다.\n", encoding="utf-8")
         (bundle / "QUICKSTART.ko.md").write_text("# 빠른 설치\n\n[반입 후 한 번에 설치하기](docs/AIRGAP-QUICKSTART.ko.md)를 따릅니다. 명령은 압축을 푼 번들 루트에서 실행합니다.\n", encoding="utf-8")

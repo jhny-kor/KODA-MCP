@@ -5,22 +5,23 @@ import hashlib
 import json
 import math
 import multiprocessing
-import multiprocessing.forkserver
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from koda_core.checks import code_patterns, common, dependencies, secrets
 
+from . import __version__
 from ._worker import (
     _RULE_ID,
     _SEVERITY_RANK,
@@ -49,7 +50,7 @@ from .contracts import (
 from .evidence import evidence_fields
 from .standard_catalog_data import STANDARD_ORDER, STANDARD_REFERENCES
 
-MCP_SERVER_VERSION = "0.3.4"
+MCP_SERVER_VERSION = __version__
 MCP_SDK_VERSION = "2.0.0"
 # The vendored core includes local accuracy and performance fixes; the tree
 # hash below identifies the exact shipped sources rather than upstream alone.
@@ -418,8 +419,42 @@ def ensure_worker_template() -> None:
     """
     if WORKER_START_METHOD != "forkserver":
         return
+    from multiprocessing import forkserver
+
     multiprocessing.get_context("forkserver").set_forkserver_preload(_WORKER_PRELOAD)
-    multiprocessing.forkserver.ensure_running()
+    forkserver.ensure_running()
+
+
+@contextmanager
+def prepare_local_runtime() -> Iterator[None]:
+    """Start CLI/stdio workers outside the checkout, before serving any request.
+
+    A local installation may share a host with other users. Give each process a
+    private base instead of the HTTP container's fixed /tmp path. Older Python
+    versions add the current directory to the child interpreter's import path
+    for -c even when PYTHONSAFEPATH is set. Bootstrap the template from the
+    empty base, restoring the caller's working directory before scanning.
+    """
+    global TEMP_ROOT_BASE
+    old_root = TEMP_ROOT_BASE
+    with tempfile.TemporaryDirectory(prefix="koda-mcp-") as directory:
+        TEMP_ROOT_BASE = Path(directory)
+        safe_path = os.environ.get("PYTHONSAFEPATH")
+        os.environ["PYTHONSAFEPATH"] = "1"
+        try:
+            previous = Path.cwd()
+            os.chdir(directory)
+            try:
+                ensure_worker_template()
+            finally:
+                os.chdir(previous)
+            yield
+        finally:
+            TEMP_ROOT_BASE = old_root
+            if safe_path is None:
+                os.environ.pop("PYTHONSAFEPATH", None)
+            else:
+                os.environ["PYTHONSAFEPATH"] = safe_path
 
 
 def _ensure_temp_root() -> Path:

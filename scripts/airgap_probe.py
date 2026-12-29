@@ -83,7 +83,7 @@ def probe(url: str, config_path: Path, token_path: Path) -> dict:
         return document["result"]
 
     initialized = rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                                    "clientInfo": {"name": "koda-airgap-doctor", "version": "0.3.4"}})
+                                    "clientInfo": {"name": "koda-airgap-doctor", "version": "0.4.0"}})
     headers["MCP-Protocol-Version"] = initialized["protocolVersion"]
     status, _, _ = request(url, headers, {"jsonrpc": "2.0", "method": "notifications/initialized"})
     if status not in (200, 202, 204):
@@ -91,7 +91,7 @@ def probe(url: str, config_path: Path, token_path: Path) -> dict:
     listed = rpc("tools/list")
     registered = {tool["name"]: tool for tool in listed["tools"]}
     if set(registered) != TOOLS or len(listed["tools"]) != len(TOOLS):
-        raise ProbeCheckError("Expected exactly five current KODA tools")
+        raise ProbeCheckError(f"Expected exactly {len(TOOLS)} current KODA tools")
     if registered["koda_compare_changed_files"].get("_meta", {}).get("ui", {}).get("resourceUri") != RESULTS_UI_URI:
         raise ProbeCheckError("Comparison tool has no expected MCP Apps resource")
     contents = rpc("resources/read", {"uri": RESULTS_UI_URI}).get("contents", [])
@@ -111,6 +111,13 @@ def probe(url: str, config_path: Path, token_path: Path) -> dict:
         called_tools.add(name)
         tool_calls += 1
         return structured
+
+    # A doctor token must never read an Open WebUI user's files.
+    archive = tool("koda_scan_uploaded_archive", {"file_id": "koda-doctor"})
+    if (archive.get("error_code") != "user_credential_required"
+            or archive.get("coverage_status") != "not_evaluated"
+            or archive.get("execution_status") != "rejected"):
+        raise ProbeCheckError("Shared token must not retrieve Open WebUI uploads")
 
     preflight = tool("koda_preflight", {"files": [{"path": "package.json", "size_bytes": 42}]})
     if (preflight.get("preflight_status") != "ready" or preflight.get("coverage_status") != "not_evaluated" or
@@ -157,7 +164,7 @@ def probe(url: str, config_path: Path, token_path: Path) -> dict:
         "status": "passed", "health": 200, "boundaries": [401, 421, 403],
         "tools_listed": len(registered), "tools_called": len(called_tools), "tool_calls": tool_calls,
         "verified": ["preflight", "guidance", "scan", "context", "evidence", "scan_summary", "rename",
-                     "comparison_summary", "html_report", "html_report_detail", "mcp_app_resource"],
+                     "comparison_summary", "html_report", "html_report_detail", "mcp_app_resource", "archive_shared_token_rejected"],
     }
 
 

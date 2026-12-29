@@ -1,0 +1,5 @@
+[mcp_servers.koda]
+command = "uvx"
+args = ["--from", "git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0", "koda-mcp-security"]
+startup_timeout_sec = 60
+tool_timeout_sec = 180

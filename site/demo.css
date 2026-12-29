@@ -1,0 +1,108 @@
+:root {
+  --ink: #0a0a0d;
+  --copy: #4d5058;
+  --muted: #636872;
+  --line: #c6cad1;
+  --green: #004f34;
+  --accent: #d08a0a;
+  --highlight: #523f1d;
+  --status: #995d00;
+  --unit: clamp(11px, 1.076vw, 16px);
+  font: 450 var(--unit)/1.28 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: white;
+  letter-spacing: 0;
+}
+* { box-sizing: border-box }
+body { width: 92%; max-width: 1366px; margin: 0 auto; padding-bottom: 2.6rem; word-break: keep-all }
+h1,h2,h3,p { margin: 0 }
+button,a { color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; text-decoration: none }
+button { border: none; background: none; padding: 0 }
+button:focus-visible,a:focus-visible { outline: 3px solid #247ed3; outline-offset: 3px }
+a:hover,nav button:hover { text-decoration: underline; text-underline-offset: .2em }
+header,nav,.intro,.bar,.bar strong,.switch,.meta,footer,#copy { display: flex; align-items: center }
+header,.intro,.bar { justify-content: space-between }
+header { height: 5.65rem; border-bottom: 1.5px solid var(--line) }
+.brand { font-size: 2.2rem; font-weight: 720; letter-spacing: -.012em }
+.brand strong { font-weight: 900 }
+nav { font-size: 1.52rem; font-weight: 600; gap: 3.3rem }
+.intro { align-items: end; padding: 4.7rem 0 3rem; gap: 1.25rem }
+h1 { font-size: 4.6rem; line-height: 1.1; letter-spacing: .002em; font-weight: 800 }
+p { color: var(--copy); font-size: 1.5rem; letter-spacing: .006em }
+.intro p { font-size: 1.78rem; margin: 1rem 0 .55rem }
+.report { background: var(--green); padding: 1rem 1.8rem; border-radius: .7rem; font-size: 1.55rem; color: white; font-weight: 650; white-space: nowrap }
+.report:hover,.switch button[aria-pressed=true]:hover { background: #016745; text-decoration: none }
+.viewer,footer { border: 1.5px solid #9da5b0; border-radius: 1rem; overflow: hidden }
+.bar { padding: .9rem 1rem .9rem 2rem; border-bottom: 1.5px solid var(--line); height: 4.8rem; color: #181a21 }
+.bar strong { font-size: 1.75rem; gap: 1rem; font-weight: 780 }
+svg { width: 1.2em; height: 1.2em; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; flex-shrink: 0 }
+.switch { box-shadow: inset 0 0 0 1.5px var(--line); border-radius: .85rem; overflow: hidden }
+.switch button { font-size: 1.4rem; font-weight: 630; color: #3e4047; width: 7.5rem; min-height: 2.9rem }
+.switch button:hover { background: #eef7f2 }
+.switch button:focus-visible { outline-offset: -4px }
+.switch [aria-pressed=true] { background: var(--green); color: white }
+.diff { display: grid; grid-template-columns: 53.6% 1fr; min-height: 25.45rem }
+.diff.changed { --accent: #52db9c; --highlight: #184339; --status: #00633b }
+.editor { counter-reset: line; padding-top: 1.15rem; background: #191b21; color: white; font-size: 1.65rem; line-height: 1.62; letter-spacing: 0 }
+code,.refs { font-family: "SFMono-Regular", Menlo, Consolas, monospace }
+.editor code { display: flex; position: relative; white-space: pre }
+.editor code::before { content: counter(line); counter-increment: line; color: #bcc0cb; text-align: right; width: 4.2rem; margin-right: 1.35rem }
+.editor span { flex: 1; padding-left: 1rem }
+.editor b { color: #d09bf7; font-weight: inherit }
+.editor i { color: #79edbb; font-style: normal }
+.editor code:last-child span { background: var(--highlight) }
+.editor code:last-child::after,.meta::before { content: ""; border-radius: 50%; background: var(--accent) }
+.editor code:last-child::after { position: absolute; width: .95rem; height: .95rem; left: 1.15rem; top: 50%; transform: translateY(-50%) }
+.review { padding: 1.6rem 1.8rem; display: flex; flex-direction: column }
+.meta { font-size: 1.5rem; color: var(--muted) }
+.meta::before { width: 1.15rem; height: 1.15rem; margin-right: .75rem }
+.meta strong { color: var(--status); font-weight: 770 }
+.meta span { margin-left: 1rem; padding-left: 1rem; border-left: 2px solid #b5bbc4; line-height: 1 }
+h2 { font-size: 2.52rem; line-height: 1.16; font-weight: 790; letter-spacing: -.012em; margin: 1.2rem 0 .95rem }
+h3 { font-size: 1.82rem; font-weight: 780; letter-spacing: -.012em; margin: 1.6rem 0 .55rem }
+.review code { font-size: .93em; color: #24262b }
+.refs { color: var(--muted); font-size: 1.35rem; padding-top: 1.4rem; margin-top: auto; padding-bottom: 1.1rem }
+.note { color: var(--muted); font-size: 1.3rem; margin: 1.25rem 0 2.4rem }
+footer { min-height: 5.55rem; padding: .88rem 1.85rem; gap: 2.2rem; font-size: 1.5rem; border-color: var(--line); flex-wrap: wrap }
+footer strong { font-size: 1.65rem; font-weight: 780 }
+#guide { margin-left: auto; color: var(--green); text-decoration: underline; text-underline-offset: .17em; font-weight: 730 }
+#copy { background: #f0f1f3; padding: .76rem 1.1rem; gap: 2rem; border-radius: .7rem; font-size: 1.4rem }
+#copy:hover { background: #e6eceb }
+#copy svg { color: #393d45 }
+#notice { font-size: 1.12rem; color: var(--green) }
+#notice:empty { display: none }
+:lang(ko) .intro p { font-size: 1.6rem }
+@media(max-width: 900px) {
+  .intro { align-items: start; flex-direction: column; padding: 3rem 0 }
+  .diff { grid-template-columns: 1fr 1fr }
+  h2 { font-size: 2.2rem }
+  .editor { font-size: 1.45rem }
+  .refs { font-size: 1.1rem }
+  footer { gap: 1.2rem }
+}
+@media(max-width: 720px) {
+  body { width: 91% }
+  .brand { font-size: clamp(14px, 4.55vw, 22px); letter-spacing: -.03em }
+  nav { gap: 1.1rem; font-size: 1.24rem }
+  h1 { font-size: clamp(27px, 7.95vw, 48px) }
+  .intro { padding: 2.8rem 0 2rem }
+  .intro p, :lang(ko) .intro p { font-size: 1.48rem; line-height: 1.42 }
+  .report { padding: .95rem 1.35rem; font-size: 1.32rem }
+  .diff { grid-template-columns: 1fr }
+  .editor { padding: 1.35rem 0 2.45rem; font-size: clamp(12px, 3.8vw, 18px); line-height: 1.8 }
+  .editor code::before { width: 3.4rem; margin-right: 1rem }
+  .editor code:last-child::after { width: .7rem; height: .7rem; left: .95rem }
+  .editor span { padding-left: .8rem }
+  .bar { padding: .65rem 1.1rem }
+  .bar strong { font-size: 1.5rem; gap: .5rem }
+  .switch button { font-size: 1.25rem; width: 6.2rem; min-height: 3.15rem }
+  .review { padding: 1.65rem; min-height: 24rem }
+  .review p { font-size: 1.38rem; line-height: 1.42 }
+  h3 { font-size: 1.55rem }
+  .refs { padding-bottom: 0 }
+  .note { font-size: 1.12rem; margin-bottom: 1.8rem }
+  footer { padding: 1.3rem; font-size: 1.24rem }
+  footer strong { font-size: 1.35rem }
+  #copy { order: 2; width: 100%; justify-content: space-between; font-size: clamp(11px, 3.25vw, 14px); gap: .4rem; padding: 1rem .7rem }
+  #notice { order: 3 }
+}

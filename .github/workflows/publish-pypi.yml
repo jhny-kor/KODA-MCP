@@ -1,0 +1,62 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: publish-pypi
+
+jobs:
+  verify:
+    if: github.repository == 'jhny-kor/KODA-MCP' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+    with:
+      release: true
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build wheel from source distribution and verify it
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          python -m pip install --only-binary=:all: build==1.6.1 setuptools==84.2.1 wheel==0.48.0
+          python -m build --no-isolation
+          test -f "dist/koda_mcp_security-$RELEASE_VERSION.tar.gz"
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-linux-amd64-py312.lock
+          python -m pip install --no-deps "dist/koda_mcp_security-$RELEASE_VERSION-py3-none-any.whl"
+          python -m pip check
+          test "$(koda-mcp-security --version)" = "koda-mcp-security $RELEASE_VERSION"
+          koda --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-distributions
+          path: |
+            dist/koda_mcp_security-${{ needs.verify.outputs.version }}-py3-none-any.whl
+            dist/koda_mcp_security-${{ needs.verify.outputs.version }}.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

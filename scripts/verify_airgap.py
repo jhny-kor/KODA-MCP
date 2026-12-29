@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate an air-gap archive, then verify its container and five MCP tools offline."""
+"""Validate an air-gap archive, then verify its container and six MCP tools offline."""
 from __future__ import annotations
 
 import argparse

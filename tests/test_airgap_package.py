@@ -76,6 +76,20 @@ class AirgapArchiveTests(unittest.TestCase):
     def seal(self):
         package.write_manifest(self.bundle, self.bundle / "metadata/SHA256SUMS")
 
+    def test_copy_omits_local_delivery_records_and_build_metadata(self):
+        source = self.work / "local"
+        output = self.work / "copy"
+        for name in ("docs/flow.delivery.json", "docs/flow.workflow.json", "src/package.egg-info/PKG-INFO",
+                     "src/package/__init__.py", "src/token.env", "src/.env", "src/secret.key"):
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("test")
+        package.copy_tree(source, output)
+        self.assertEqual(
+            {p.relative_to(output).as_posix() for p in package.regular_files(output)},
+            {"docs/flow.workflow.json", "src/package/__init__.py"},
+        )
+
     def test_valid_bundle_and_archive_only_receipt(self):
         archive = self.work / (self.bundle.name + ".tar.gz")
         with tarfile.open(archive, "w:gz") as tar:

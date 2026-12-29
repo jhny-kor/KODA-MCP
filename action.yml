@@ -1,0 +1,52 @@
+name: KODA Security Review
+description: Review a Git change or local project and save an advisory report and a Markdown job summary.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  base:
+    description: Compare this local Git revision to the checkout. Defaults to the PR base SHA. Empty scans the project.
+    default: ${{ github.event.pull_request.base.sha || '' }}
+  standard:
+    description: KODA standard ID or all.
+    default: sw-dev-security-49
+  format:
+    description: Report format (markdown, html, sarif, json or text). The job summary always uses Markdown.
+    default: markdown
+  max-findings:
+    description: Maximum detailed results, from 1 to 200.
+    default: '50'
+  fail-on:
+    description: Severity threshold (never, info, low, medium, high or critical). Operational errors still fail.
+    default: never
+outputs:
+  report-path:
+    description: Absolute path under the runner temporary directory for subsequent artifact upload.
+    value: ${{ steps.review.outputs.report-path }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      id: runtime
+      with:
+        python-version: '3.12'
+        update-environment: false
+    - name: Review checked-out files
+      id: review
+      shell: bash
+      env:
+        KODA_PYTHON: ${{ steps.runtime.outputs.python-path }}
+        KODA_BASE: ${{ inputs.base }}
+        KODA_STANDARD: ${{ inputs.standard }}
+        KODA_FORMAT: ${{ inputs.format }}
+        KODA_MAX_FINDINGS: ${{ inputs.max-findings }}
+        KODA_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        environment="$(mktemp -d "$RUNNER_TEMP/koda-venv.XXXXXXXX")"
+        trap 'rm -rf -- "$environment"' EXIT
+        "$KODA_PYTHON" -I -m venv "$environment"
+        "$environment/bin/python" -I -m pip --isolated install --disable-pip-version-check \
+          --only-binary=:all: --require-hashes -r "$GITHUB_ACTION_PATH/requirements-linux-amd64-py312.lock"
+        bash "$GITHUB_ACTION_PATH/.github/run-koda.sh" "$environment/bin/python"

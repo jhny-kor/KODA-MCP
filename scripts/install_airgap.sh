@@ -260,7 +260,7 @@ done
     -v "$CONFIG_PATH:/run/secrets/koda_mcp.json:ro" -v "$TOKEN_PATH:/run/client-token.txt:ro" \
     -v "$RELEASE/helpers:/helpers:ro" "$IMAGE" /helpers/airgap_probe.py --token /run/client-token.txt \
     > "$RELEASE/probe-result.json"
-printf '%s\n' 'Health, authentication boundaries and all five MCP tools passed.'
+printf '%s\n' 'Health, authentication boundaries and all six MCP tools passed.'
 ACTUAL_HOST="$("${DOCKER[@]}" run --rm --pull never --platform linux/amd64 --network none --user 0:0 --entrypoint python -v "$CONFIG_PATH:/config:ro" "$IMAGE" -c 'import json;print(json.load(open("/config"))["public_host"])')"
 NETWORK="$("${DOCKER[@]}" network ls --filter "label=com.docker.compose.project=$PROJECT" --filter 'label=com.docker.compose.network=koda_internal' --format '{{.Name}}')"
 [ -n "$NETWORK" ] && [[ "$NETWORK" != *$'\n'* ]] || fail "Cannot uniquely identify KODA internal network"

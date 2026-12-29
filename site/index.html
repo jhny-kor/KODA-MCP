@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="Compare two Flask configurations with a sample KODA local security report. No file upload.">
+  <title>Review a code change · KODA Security MCP</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="demo.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><strong>KODA</strong> / Security MCP</div>
+    <nav>
+      <button id="language" lang="ko" type="button">한국어</button>
+      <a href="https://github.com/jhny-kor/KODA-MCP">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    <section class="intro">
+      <div>
+        <h1 data-ko="코드 변경 전후 비교">Review a code change</h1>
+        <p data-ko="Flask 설정을 바꾸면 KODA 검사 결과가 어떻게 달라지는지 살펴보세요.">Explore a sample KODA report for a Flask configuration change.</p>
+      </div>
+      <a class="report" href="report-detail.html" data-ko="전체 보고서 열기 ↗">Open full report ↗</a>
+    </section>
+    <section class="viewer">
+      <div class="bar">
+        <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h9l6 6v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM14 2v6h6"/></svg> app.py</strong>
+        <div class="switch" role="group" aria-label="app.py">
+          <button type="button" aria-pressed="true" data-ko="수정 전">Before</button>
+          <button type="button" aria-pressed="false" data-ko="수정 후">After</button>
+        </div>
+      </div>
+      <div class="diff">
+        <div class="editor" dir="ltr">
+          <code><span><b>from</b> flask <b>import</b> Flask</span></code>
+          <code><span></span></code>
+          <code><span>app = Flask(<i>__name__</i>)</span></code>
+          <code><span>app.run(debug=<b id="value">True</b>)</span></code>
+        </div>
+        <div class="review" aria-live="polite" aria-atomic="true">
+          <div class="before">
+            <div class="meta"><strong data-ko="중간">Medium</strong><span data-ko="4행">Line 4</span></div>
+            <h2 data-ko="디버그 모드가 켜져 있습니다">Debug mode is enabled</h2>
+            <p data-ko="디버그 출력에 내부 정보와 호출 스택이 노출될 수 있습니다.">Debug output can reveal internal details and stack traces.</p>
+            <h3 data-ko="권장 조치">Recommendation</h3>
+            <p data-ko="배포하기 전에 debug를 False로 설정하세요.">Set <code>debug</code> to <code>False</code> before deployment.</p>
+          </div>
+          <div class="after" hidden>
+            <div class="meta"><strong data-ko="미탐지">Not detected</strong><span data-ko="4행">Line 4</span></div>
+            <h2 data-ko="디버그 설정이 바뀌었습니다">Debug mode is off in this file</h2>
+            <p data-ko="수정 후 검사에서는 같은 설정을 발견하지 못했습니다.">The second scan no longer flags this setting.</p>
+            <h3 data-ko="추가 확인">What to check next</h3>
+            <p data-ko="실제 배포 환경에서도 디버그 모드가 꺼져 있는지 확인하세요.">Check the deployed configuration too. Runtime settings may differ.</p>
+          </div>
+          <div class="refs">E-01 · P-02 · CWE-209 · CWE-489</div>
+        </div>
+      </div>
+    </section>
+    <p class="note" data-ko="제출된 파일만 정적으로 검사한 결과입니다.">Static checks cover the supplied file only.</p>
+    <footer>
+      <strong data-ko="복제한 저장소에서 실행">From the checkout</strong>
+      <button id="copy" type="button" title="Copy command">
+        <code>uvx --from . koda-mcp-security</code>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="14" height="16" rx="2"/><path d="M5 7H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/></svg>
+      </button>
+      <span id="notice" role="status"></span>
+      <a id="guide" href="https://github.com/jhny-kor/KODA-MCP#quick-start" data-ko="설치 안내 ↗">Setup guide ↗</a>
+    </footer>
+  </main>
+</body>
+</html>

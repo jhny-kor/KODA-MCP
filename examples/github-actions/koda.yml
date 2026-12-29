@@ -1,0 +1,25 @@
+name: KODA security review
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: koda
+        uses: jhny-kor/KODA-MCP@v0.4.0
+        with:
+          format: sarif
+          standard: all
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.koda.outputs.report-path != ''
+        with:
+          name: koda-sarif
+          path: ${{ steps.koda.outputs.report-path }}
+          retention-days: 7

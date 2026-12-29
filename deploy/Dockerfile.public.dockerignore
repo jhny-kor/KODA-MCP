@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.txt
+!requirements-linux-amd64-py312.lock
+!src/koda_core/**/*.py
+!src/koda_mcp/*.py
+!src/koda_mcp/app_view.html

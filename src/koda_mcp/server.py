@@ -649,14 +649,15 @@ def _report_tool_result(response: SecurityReportResponse) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data)
 
 
-def _build_mcp_server() -> MCPServer:
+def _build_mcp_server(*, stdio: bool = False, local_root: Path | None = None) -> MCPServer:
+    if local_root is not None and not stdio:
+        raise ValueError("Local workspace access requires stdio")
     apps = Apps()
     apps.add_html_resource(RESULTS_UI, package_files("koda_mcp").joinpath("app_view.html").read_text(encoding="utf-8"),
                            title="KODA 검사 결과")
     annotations = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     instructions = (
-        "KODA is advisory-only. It evaluates only complete text files supplied by the client "
-        "and never reads the developer workspace. Results are partial and non-blocking. "
+        "KODA is advisory-only. Results are partial and non-blocking. "
         "Always report execution_status, coverage_gaps and unevaluated_files with each excluded scope and reason. "
         "Zero findings or completed execution never means the project is secure. No dependency CVE database "
         "or interprocedural analysis is run. confirmed denotes local evidence, not exploitability; needs_review "
@@ -687,11 +688,24 @@ def _build_mcp_server() -> MCPServer:
         "For a scan summary follow next_action when present; no evaluation never means zero findings. "
         "Evidence steps are local observations, not a data-flow trace. For requested HTML, use format=html and return "
         "both report.html and report-detail.html together, preserving the original HTML."
-        " For a whole repository, never feed files one by one: ask the user to attach the repository archive "
-        "(for example the GitLab source code .zip or .tar.gz download) to the chat and call "
-        "koda_scan_uploaded_archive with the attached file id. Report files_scanned, files_skipped and coverage_gaps; "
-        "findings_total counts every finding even when only the top findings are returned."
     )
+    if local_root is None:
+        instructions += " The server never reads the developer workspace. Submit complete file text for per-file review."
+    else:
+        instructions += (
+            " Use koda_scan_local only for a user-requested review within the configured project. "
+            "Use relative paths and never ask for the user's home directory."
+        )
+    if not stdio:
+        instructions += (
+            " For a whole repository, ask the user to attach a source archive to Open WebUI and call "
+            "koda_scan_uploaded_archive with the attached file id."
+        )
+    if not stdio or local_root is not None:
+        instructions += (
+            " Report files_scanned, files_skipped and coverage_gaps. If findings_total_is_lower_bound is true, "
+            "report the total as a minimum."
+        )
 
     def guidance(
         task_summary: str,
@@ -799,11 +813,40 @@ def _build_mcp_server() -> MCPServer:
                        instructions=instructions, extensions=[apps])
     server.tool(name="koda_get_security_guidance", annotations=annotations, structured_output=True)(guidance)
     server.tool(name="koda_preflight", annotations=annotations, structured_output=True)(check_submission)
-    server.tool(name="koda_scan_uploaded_archive", annotations=annotations, structured_output=True)(scan_archive)
-    for tool_name in (
+    tool_names = [
         "koda_get_security_guidance", "koda_preflight", "koda_scan_changed_files",
-        "koda_compare_changed_files", "koda_generate_security_report", "koda_scan_uploaded_archive",
-    ):
+        "koda_compare_changed_files", "koda_generate_security_report",
+    ]
+    if not stdio:
+        server.tool(name="koda_scan_uploaded_archive", annotations=annotations, structured_output=True)(scan_archive)
+        tool_names.append("koda_scan_uploaded_archive")
+    elif local_root is not None:
+        from .local_scan import LocalScanError, scan_local
+
+        root = local_root
+
+        async def local_review(
+            target: str = ".",
+            git_diff: bool = False,
+            standard: StandardId = "sw-dev-security-49",
+            max_findings: int = 50,
+        ) -> archive_scan.ArchiveScanResponse:
+            """Check a relative file, folder or source archive in the operator-selected project.
+            Use git_diff=true with target='.' for working-tree changes against HEAD. Returns mapped criteria
+            and up to max_findings (1–200) results. Only use when the user requests a local review."""
+            if not 1 <= max_findings <= archive_scan.MAX_RETURNED_FINDINGS or (git_diff and target != "."):
+                raise ValueError("Invalid local review options")
+            try:
+                return await scan_local(root, target, standard=standard, git_diff="HEAD" if git_diff else None,
+                                        max_findings=max_findings)
+            except LocalScanError as exc:
+                raise ValueError(str(exc)) from None
+            except OSError:
+                raise ValueError("Local input unavailable") from None
+
+        server.tool(name="koda_scan_local", annotations=annotations, structured_output=True)(local_review)
+        tool_names.append("koda_scan_local")
+    for tool_name in tool_names:
         tool = server._tool_manager.get_tool(tool_name)
         if tool is None:
             raise RuntimeError(f"MCP tool registration failed: {tool_name}")

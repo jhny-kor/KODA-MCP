@@ -1,0 +1,24 @@
+# Build a pure Python wheel without copying the checkout or build tools into the runtime.
+ARG PYTHON_BASE=python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+FROM --platform=$BUILDPLATFORM ${PYTHON_BASE} AS package
+WORKDIR /build
+RUN python -m pip install --no-cache-dir --only-binary=:all: setuptools==84.2.1 wheel==0.48.0
+COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY_NOTICES.txt ./
+COPY src/ ./src/
+RUN python -m pip wheel --no-deps --no-build-isolation --wheel-dir /wheels .
+
+FROM ${PYTHON_BASE}
+LABEL org.opencontainers.image.source="https://github.com/jhny-kor/KODA-MCP" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="KODA local MCP over stdio and security review CLI"
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# The lock also contains the hashes of CPython 3.12 Linux ARM64 wheels.
+COPY requirements-linux-amd64-py312.lock /tmp/runtime.lock
+RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/runtime.lock && python -m pip check
+COPY --from=package /wheels/*.whl /tmp/
+RUN python -m pip install --no-index --no-deps /tmp/*.whl && python -m pip check && rm /tmp/*.whl /tmp/runtime.lock
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONSAFEPATH=1 PYTHONNOUSERSITE=1
+WORKDIR /workspace
+USER 10001:10001
+RUN koda-mcp-security --version && koda --help >/dev/null
+ENTRYPOINT ["koda-mcp-security"]

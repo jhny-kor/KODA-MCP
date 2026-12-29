@@ -155,6 +155,11 @@ class ScriptRuleTests(unittest.TestCase):
 
     def test_required_literals_fold_like_ignorecase(self) -> None:
         literals = common.required_literals(re.compile(r"(?i)\blink\s*\("))
+        if common._sre_parser is None:  # Python 3.10 runs every rule without the optional literal gate.
+            self.assertIsNone(literals)
+            self.assertTrue(common.may_contain(literals, "unrelated"))
+            self.assertTrue(common.may_match(re.compile("link"), "unrelated"))
+            return
         self.assertEqual(frozenset({"link"}), literals)
         self.assertTrue(common.may_contain(literals, common.gate_text(["L\u0130NK("])))
         self.assertIsNone(common.required_literals(re.compile(r"[a-z]+\d")))

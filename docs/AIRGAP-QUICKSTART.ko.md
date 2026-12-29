@@ -1,4 +1,4 @@
-# KODA MCP 0.3.4 폐쇄망 빠른 설치
+# KODA MCP 0.4.0 폐쇄망 빠른 설치
 
 대상은 **Linux amd64, Docker Engine·Docker Compose v2 설치 완료, 같은 Docker 호스트에서 실행 중인 Open WebUI**입니다. 일반 사용자 계정으로 시작하며 Docker 접근·파일 소유권 변경에 필요한 경우 sudo를 사용합니다. Open WebUI·LLM·Docker 설치 파일은 이 번들에 포함하지 않습니다.
 
@@ -6,21 +6,21 @@
 
 승인된 매체에서 아래 두 파일을 같은 디렉터리로 복사합니다. 별도로 전달받은 승인 해시와도 대조합니다. 같은 매체에 있는 체크섬 파일만으로 배포 출처가 인증되지는 않습니다.
 
-- `koda-mcp-security-0.3.4-linux-amd64.tar.gz`
-- `koda-mcp-security-0.3.4-linux-amd64.tar.gz.sha256`
+- `koda-mcp-security-0.4.0-linux-amd64.tar.gz`
+- `koda-mcp-security-0.4.0-linux-amd64.tar.gz.sha256`
 
 Linux 서버의 Bash에서 실행합니다.
 
 ```bash
-sha256sum -c koda-mcp-security-0.3.4-linux-amd64.tar.gz.sha256 && \
-  tar -xzf koda-mcp-security-0.3.4-linux-amd64.tar.gz && \
-  cd koda-mcp-security-0.3.4-linux-amd64 && \
+sha256sum -c koda-mcp-security-0.4.0-linux-amd64.tar.gz.sha256 && \
+  tar -xzf koda-mcp-security-0.4.0-linux-amd64.tar.gz && \
+  cd koda-mcp-security-0.4.0-linux-amd64 && \
   ./install.sh --persist-openwebui
 ```
 
 체크섬이 틀리면 설치하지 않습니다. 기존 릴리스 디렉터리에 덮어 풀지 말고 비어 있는 반입 디렉터리를 사용합니다.
 
-**이미 KODA를 쓰고 있고 PC에서도 호출하려면** `install.sh` 대신 `patch.sh` 하나로 끝냅니다. 기존 컨테이너·설정·토큰·Open WebUI URL(`http://koda-mcp:8766/mcp`)은 그대로 이어받고, HTTPS 프록시와 PC 토큰을 추가한 뒤 두 경로를 검증합니다. 자세한 내용은 [0.3.4 릴리스 안내](RELEASE-0.3.4.ko.md)를 봅니다.
+**이미 KODA를 쓰고 있고 PC에서도 호출하려면** `install.sh` 대신 `patch.sh` 하나로 끝냅니다. 기존 컨테이너·설정·토큰·Open WebUI URL(`http://koda-mcp:8766/mcp`)은 그대로 이어받고, HTTPS 프록시와 PC 토큰을 추가한 뒤 두 경로를 검증합니다. 자세한 내용은 [0.4.0 릴리스 안내](RELEASE-0.4.0.ko.md)를 봅니다.
 
 ```bash
 ./patch.sh --fqdn koda-mcp.corp.example \
@@ -86,7 +86,7 @@ app = Flask(__name__)
 app.run(debug=True)
 ```
 
-채팅의 실제 도구 호출 상세에서 `execution_status`, `received_file_count`, `coverage_gaps`, `unevaluated_files`, `findings_truncated`를 확인합니다. 위 코드는 점검용 문자열이며 실행하지 않습니다. 수정 전후 비교·HTML/Markdown 보고서 요청 예제는 [README](../README.md#수정-전후-비교점검-보고서-api)에 있습니다.
+채팅의 실제 도구 호출 상세에서 `execution_status`, `received_file_count`, `coverage_gaps`, `unevaluated_files`, `findings_truncated`를 확인합니다. 위 코드는 점검용 문자열이며 실행하지 않습니다. 수정 전후 비교·HTML/Markdown 보고서 요청 예제는 [README](../README.ko.md#수정-전후-비교점검-보고서-api)에 있습니다.
 
 설치 대상의 Open WebUI와 브라우저에서 결과 카드 표시 및 보고서 저장은 따로 확인합니다. 카드가 표시되지 않으면 기존 도구 결과와 텍스트를 사용합니다. HTML 본문 `report`와 `report_detail`을 각각 `report.html`과 `report-detail.html`로 같은 폴더에 저장하면 두 페이지를 오갈 수 있습니다.
 
