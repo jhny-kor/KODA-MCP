@@ -78,7 +78,11 @@ footer strong { font-size: 1.65rem; font-weight: 780 }
   h2 { font-size: 2.2rem }
   .editor { font-size: 1.45rem }
   .refs { font-size: 1.1rem }
+}
+@media(max-width: 960px) {
   footer { gap: 1.2rem }
+  #copy { order: 2; width: 100%; justify-content: space-between; gap: .4rem }
+  #notice { order: 3 }
 }
 @media(max-width: 720px) {
   body { width: 91% }
@@ -101,8 +105,7 @@ footer strong { font-size: 1.65rem; font-weight: 780 }
   h3 { font-size: 1.55rem }
   .refs { padding-bottom: 0 }
   .note { font-size: 1.12rem; margin-bottom: 1.8rem }
-  footer { padding: 1.3rem; font-size: 1.24rem }
+  footer { padding: 1.3rem 1rem; font-size: 1.24rem }
   footer strong { font-size: 1.35rem }
-  #copy { order: 2; width: 100%; justify-content: space-between; font-size: clamp(11px, 3.25vw, 14px); gap: .4rem; padding: 1rem .7rem }
-  #notice { order: 3 }
+  #copy { font-size: clamp(11px, 3.25vw, 14px); padding: 1rem .5rem }
 }

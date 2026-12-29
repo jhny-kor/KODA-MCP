@@ -16,6 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless((ROOT / "action.yml").is_file(), "public action omitted from offline source bundle")
 class PublicationTests(unittest.TestCase):
+    def test_package_description_links_work_outside_the_checkout(self):
+        # PyPI resolves relative URLs against its own project page.
+        project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        readme = re.search(r'^readme\s*=\s*"([^"]+)"$', project, re.MULTILINE)
+        self.assertIsNotNone(readme)
+        description = (ROOT / readme[1]).read_text(encoding="utf-8")
+        links = re.findall(r"\]\(([^)]+)\)", description)
+        self.assertTrue(links)
+        for url in links:
+            self.assertTrue(url.startswith("https://"), url)
+            prefix = "https://github.com/jhny-kor/KODA-MCP/blob/main/"
+            if url.startswith(prefix):
+                self.assertTrue((ROOT / url.removeprefix(prefix).split("#")[0]).is_file(), url)
+
     def test_external_actions_are_immutable_and_publishing_is_explicit(self):
         files = list((ROOT / ".github/workflows").glob("*.yml"))
         self.assertGreaterEqual(len(files), 4)

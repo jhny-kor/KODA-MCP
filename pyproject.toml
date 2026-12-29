@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "koda-mcp-security"
 version = "0.4.0"
 description = "Local security review for MCP clients, Git changes and offline Open WebUI"
-readme = "README.md"
+readme = "docs/PYPI.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]
@@ -22,6 +22,7 @@ koda = "koda_mcp.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/jhny-kor/KODA-MCP"
+Documentation = "https://github.com/jhny-kor/KODA-MCP#quick-start"
 Repository = "https://github.com/jhny-kor/KODA-MCP"
 Issues = "https://github.com/jhny-kor/KODA-MCP/issues"
 

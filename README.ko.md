@@ -1,6 +1,6 @@
 # KODA Security MCP
 
-[English](README.md) · [설치 없이 예제 보기](https://jhny-kor.github.io/KODA-MCP/#ko) · [릴리스](https://github.com/jhny-kor/KODA-MCP/releases) · [폐쇄망 빠른 설치](docs/AIRGAP-QUICKSTART.ko.md)
+[English](README.md) · [설치 없이 예제 보기](https://jhny-kor.github.io/KODA-MCP/#ko) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [릴리스](https://github.com/jhny-kor/KODA-MCP/releases) · [폐쇄망 빠른 설치](docs/AIRGAP-QUICKSTART.ko.md)
 
 내 프로젝트의 코드를 검사하고 수정 전후를 비교해 보안 보고서를 만듭니다. AI 개발 도구, 터미널, GitHub PR과 폐쇄망 Open WebUI에서 같은 검사 엔진을 사용합니다.
 
@@ -8,22 +8,38 @@
 
 ## 바로 시작하기
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/)와 Git이 있다면 검사할 프로젝트에서 실행하세요. 처음에는 프로그램과 의존성을 다운로드합니다. 검사 자체에는 모델이나 외부 분석 API가 필요하지 않습니다.
+[uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치한 뒤 검사할 프로젝트 폴더에서 아래 명령을 실행하세요. 처음 실행할 때 PyPI에서 KODA와 의존성을 내려받습니다. 검사는 API 키나 AI 모델 없이 내 컴퓨터에서 실행됩니다.
 
 ```sh
-uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .
+uvx --from koda-mcp-security==0.4.0 koda scan .
 ```
 
-자주 사용하려면 아래 명령으로 CLI와 MCP 서버를 함께 설치합니다. Python 3.10 이상을 사용합니다. 로컬 파일 접근은 Linux와 macOS를 지원합니다. Windows에서는 Linux 컨테이너나 WSL을 사용하세요.
+자주 사용한다면 아래 명령으로 CLI와 MCP 서버를 함께 설치하세요.
 
 ```sh
-uv tool install git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0
+uv tool install koda-mcp-security==0.4.0
 koda --version
 ```
 
+Python 3.10 이상 가상 환경에서는 `python -m pip install koda-mcp-security==0.4.0`으로도 설치할 수 있습니다. 로컬 파일 검사는 Linux와 macOS를 지원합니다. Windows에서는 WSL이나 [Linux 컨테이너](#docker로-로컬-실행)를 사용하세요.
+
+GitHub 태그에서 직접 실행하려면 `uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .`을 사용하세요.
+
 ## AI 개발 도구에 연결하기
 
-설정 예제에서 `koda` 항목을 기존 설정에 추가하세요. 아래 예제는 GitHub 릴리스 태그로 실행합니다. 이미 설치했다면 명령을 `koda-mcp-security`로 바꾸고 인수를 비워도 됩니다.
+uv를 설치했다면 사용하는 도구에 맞는 명령 하나를 실행하세요. **Codex**는 사용자 설정에 서버를 등록합니다.
+
+```sh
+codex mcp add koda -- uvx koda-mcp-security@0.4.0
+```
+
+**Claude Code**는 현재 프로젝트에서 나만 사용하는 서버로 등록합니다.
+
+```sh
+claude mcp add --scope local --transport stdio koda -- uvx koda-mcp-security@0.4.0
+```
+
+설정 파일을 직접 편집할 때는 아래 예제의 `koda` 항목만 추가하세요. Claude Code에서 프로젝트가 공유하는 `.mcp.json`을 쓰면 처음 연결할 때 승인이 필요합니다. KODA를 이미 설치했다면 명령을 `koda-mcp-security`로 바꾸고 인수를 비워도 됩니다.
 
 | 도구 | 설정 예제 |
 | --- | --- |
@@ -61,11 +77,10 @@ koda scan . --standard all --format sarif --output results.sarif
 
 ## Docker로 로컬 실행
 
-KODA 저장소에서 공개용 이미지를 빌드합니다. 기본 명령은 로컬 MCP 서버입니다. 배포된 이미지를 사용할 때는 `koda:local`을 `ghcr.io/jhny-kor/koda-mcp:0.4.0`으로 바꾸세요.
+[공개 이미지](https://github.com/jhny-kor/KODA-MCP/pkgs/container/koda-mcp)는 Linux amd64와 arm64를 지원합니다. 아래 명령은 처음 실행할 때 이미지를 내려받고 로컬 MCP 서버를 시작합니다.
 
 ```sh
-docker build -f deploy/Dockerfile.public -t koda:local .
-docker run --rm -i --network none --read-only --tmpfs /tmp koda:local
+docker run --rm -i --network none --read-only --tmpfs /tmp ghcr.io/jhny-kor/koda-mcp:0.4.0
 ```
 
 아래 명령은 검사할 프로젝트로 이동한 뒤 실행합니다. 현재 폴더만 읽기 전용으로 연결합니다.
@@ -73,7 +88,7 @@ docker run --rm -i --network none --read-only --tmpfs /tmp koda:local
 ```sh
 docker run --rm --network none --read-only --tmpfs /tmp \
   --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" \
-  --entrypoint koda koda:local scan .
+  --entrypoint koda ghcr.io/jhny-kor/koda-mcp:0.4.0 scan .
 ```
 
 ## 폐쇄망 Open WebUI

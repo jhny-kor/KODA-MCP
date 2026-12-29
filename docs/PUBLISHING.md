@@ -75,6 +75,8 @@ The default container user is `10001:10001`. For owner-only files or Git ownersh
 
 ## Release a reviewed version
 
+The GitHub README uses local paths so the offline bundle can open its guides. PyPI uses [a separate description](PYPI.md) with absolute links. Before publishing, check both the wheel and source distribution, including the description links. PyPI keeps the [metadata from the first upload for each version](https://docs.pypi.org/api/json/#get-a-project).
+
 1. Confirm the version, sources, release notes and example reports are ready. A push to `main` runs tests on Python 3.10 and 3.12 and builds the public image. Pull requests only get syntax checks, so run full tests in a trusted environment before merging.
 2. Protect `main`, release tags and the `pypi`, `ghcr` and `github-pages` environments. Restrict environment deployments to `main` and configure reviewers as appropriate. The workflows themselves do not configure environment protection rules.
 3. For a new package, add a [pending PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/). Use project `koda-mcp-security`, owner `jhny-kor`, repository `KODA-MCP`, workflow `publish-pypi.yml` and environment `pypi`. For an existing package, configure the publisher in project settings. The publish job requests a short-lived [OIDC identity](https://docs.pypi.org/trusted-publishers/using-a-publisher/).

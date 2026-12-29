@@ -1,6 +1,6 @@
 # KODA Security MCP
 
-[한국어](README.ko.md) · [Interactive example](https://jhny-kor.github.io/KODA-MCP/) · [Releases](https://github.com/jhny-kor/KODA-MCP/releases) · [Offline installation](docs/AIRGAP-QUICKSTART.ko.md)
+[한국어](README.ko.md) · [Interactive example](https://jhny-kor.github.io/KODA-MCP/) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [Releases](https://github.com/jhny-kor/KODA-MCP/releases) · [Offline installation](docs/AIRGAP-QUICKSTART.ko.md)
 
 Review code locally, compare changes, and generate security reports from an MCP client, a terminal or a pull request. The same engine powers the authenticated Open WebUI service for offline networks.
 
@@ -8,24 +8,36 @@ Review code locally, compare changes, and generate security reports from an MCP 
 
 ## Quick start
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git installed, run this from a project you own. The first run downloads the tagged package and dependencies. Scanning requires no API key, LLM or external analysis service.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, open a terminal in a project you own and run the command below. The first run downloads KODA and its dependencies from PyPI. Scanning runs locally without an API key or model.
 
 ```sh
-uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .
+uvx --from koda-mcp-security==0.4.0 koda scan .
 ```
 
-Prefer a permanent installation? This installs both `koda` and `koda-mcp-security` in an isolated environment.
+For regular use, install both the CLI and the MCP server in an isolated environment.
 
 ```sh
-uv tool install git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0
+uv tool install koda-mcp-security==0.4.0
 koda --version
 ```
 
-From a trusted checkout of **KODA itself**, use `uvx --from . koda --help` or `python -m pip install .` in a virtual environment. Python 3.10+ is required. For file access use Linux or macOS, or run the Linux container on Windows. Git comparisons require a local Git executable and a normal checkout with its own `.git` directory.
+If you already have a Python 3.10+ virtual environment, use `python -m pip install koda-mcp-security==0.4.0`. Local file access works on macOS and Linux. On Windows use WSL or the [Linux container](#docker). Git comparisons need Git and a checkout with its own `.git` directory.
+
+To run directly from the GitHub tag, use `uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .`.
 
 ## Connect an MCP client
 
-Use the configuration for your client. Merge the KODA entry into existing settings. These examples use the GitHub release tag directly and do not require a separate install.
+With uv installed, choose the command for your client. Codex adds the server to your user settings. Claude Code keeps it private to you in the current project.
+
+```sh
+codex mcp add koda -- uvx koda-mcp-security@0.4.0
+```
+
+```sh
+claude mcp add --scope local --transport stdio koda -- uvx koda-mcp-security@0.4.0
+```
+
+If you prefer configuration files, merge just the `koda` entry from the example. Claude Code asks for approval before starting a server from a shared `.mcp.json`.
 
 | Client | Configuration | Reference |
 | --- | --- | --- |
@@ -68,11 +80,10 @@ The default standard is `sw-dev-security-49`. Select `cwe-top-25-2025`, `owasp-t
 
 ## Docker
 
-The public Linux image supports amd64 and arm64. Build it from the checkout, or pull `ghcr.io/jhny-kor/koda-mcp:0.4.0` when available. Use `-i` without a TTY for MCP.
+The [public image](https://github.com/jhny-kor/KODA-MCP/pkgs/container/koda-mcp) supports Linux amd64 and arm64. Docker pulls it on the first run. Use `-i` without a TTY for MCP.
 
 ```sh
-docker build -f deploy/Dockerfile.public -t koda:local .
-docker run --rm -i --read-only --tmpfs /tmp --network none koda:local
+docker run --rm -i --read-only --tmpfs /tmp --network none ghcr.io/jhny-kor/koda-mcp:0.4.0
 ```
 
 To review your own files from the CLI, run this in the project to inspect. Mount only that project, read-only.
@@ -80,7 +91,7 @@ To review your own files from the CLI, run this in the project to inspect. Mount
 ```sh
 docker run --rm --read-only --tmpfs /tmp --network none \
   --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" \
-  --entrypoint koda koda:local scan .
+  --entrypoint koda ghcr.io/jhny-kor/koda-mcp:0.4.0 scan .
 ```
 
 ## GitHub Actions
