@@ -727,7 +727,8 @@ class ServerTests(unittest.TestCase):
         # The proxy must forward the same Host as direct Open WebUI calls (public_host).
         self.assertIn("proxy_set_header Host koda-mcp:8766;", nginx)
         self.assertIn('return 421;', nginx)
-        self.assertIn("## Open WebUI 연결", readme)
+        self.assertIn("## Open WebUI in an offline network", readme)
+        self.assertIn("docs/AIRGAP-QUICKSTART.ko.md", readme)
         self.assertIn("https://<KODA_FQDN>/mcp", readme)
         self.assertIn("koda_generate_security_report", readme)
 

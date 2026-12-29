@@ -1,6 +1,8 @@
 # KODA MCP 0.3.3 릴리스 안내
 
-0.3.3은 두 가지를 더합니다. 검사 엔진·도구·응답 형식과 HTTPS 프록시 구성은 0.3.2와 같습니다.
+> 0.3.3에서 도입한 세션 인증과 PC 토큰 관리에 관한 기록입니다. 현재 배포의 인증 방식과 업그레이드 절차는 [폐쇄망 운영 안내](../deploy/README-airgap.ko.md)를 참고하세요.
+
+0.3.3은 0.3.2의 검사 엔진·도구·응답 형식을 유지하면서 인증과 HTTPS 프록시에 세 가지 변경을 적용했습니다.
 
 1. **Open WebUI 채팅의 도구 호출도 사용자별로 인증합니다.** Open WebUI의 KODA 연결 Auth를 **Session**으로 바꾸면 Open WebUI가 로그인한 사용자의 세션 토큰(JWT)을 보냅니다. KODA는 이 토큰도 `sk-` 키와 같은 방법으로 Open WebUI에 확인합니다. 감사 로그에는 공용 서비스 토큰 대신 `openwebui:<사용자 ID>`가 남습니다.
 2. **공용 PC 토큰을 지울 수 있습니다.** `patch.sh --remove-pc-token`은 0.3.1에서 만든 PC 토큰을 설정과 파일에서 지웁니다. 이후 PC 사용자는 각자의 Open WebUI API 키로 접속합니다.
@@ -24,7 +26,7 @@
 
 ## PC 토큰 제거
 
-`sk-` 키로 PC 접속이 되는 것을 확인한 뒤, 평소 패치 명령에 `--remove-pc-token`을 더합니다. `--openwebui-url`이 함께 있어야 합니다(없으면 PC가 접속할 방법이 없어 패치가 거부합니다).
+`sk-` 키로 PC 접속이 되는 것을 확인한 뒤, 평소 패치 명령에 `--remove-pc-token`을 더합니다. `--openwebui-url`을 함께 지정해야 합니다. 아래 예시의 도메인, 인증서·키 경로, 컨테이너명과 내부 주소는 운영 환경에 맞게 바꿉니다.
 
 ```bash
 ./patch.sh --fqdn koda-mcp.corp.example --tls-cert /secure/koda-mcp.crt --tls-key /secure/koda-mcp.key \

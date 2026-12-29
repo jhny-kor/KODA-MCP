@@ -1,5 +1,7 @@
 # KODA MCP 0.3.2 릴리스 안내
 
+> 0.3.2에서 추가한 Open WebUI API 키 인증과 당시 확인한 설정에 관한 기록입니다. 현재 배포의 인증 방식과 업그레이드 절차는 [폐쇄망 운영 안내](../deploy/README-airgap.ko.md)를 참고하세요.
+
 0.3.2는 PC 사용자가 **자기 Open WebUI API 키(`sk-…`)로 KODA를 호출**할 수 있게 합니다. 서버 관리자가 사용자마다 PC 토큰을 따로 발급해 전달할 필요가 없습니다. 검사 엔진·도구·응답 형식과 0.3.1의 HTTPS 프록시 구성은 그대로입니다.
 
 ## 동작
@@ -24,7 +26,7 @@
 
 ## 실행
 
-0.3.1 패치에 쓴 옵션 그대로 `--openwebui-url`만 더합니다. URL은 KODA 네트워크 안에서 본 Open WebUI 주소입니다(컨테이너 이름, 내부 포트 8080).
+0.3.1 패치에 쓴 옵션에 `--openwebui-url`을 더합니다. 아래 예시의 도메인, 인증서·키 경로, 컨테이너명과 내부 주소는 운영 환경에 맞게 바꿉니다. URL은 KODA 네트워크에서 접근할 수 있는 Open WebUI 주소입니다.
 
 ```bash
 ./patch.sh --fqdn koda-mcp.corp.example --tls-cert /secure/koda-mcp.crt --tls-key /secure/koda-mcp.key \

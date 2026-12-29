@@ -8,33 +8,36 @@ Review code locally, compare changes, and generate security reports from an MCP 
 
 ## Quick start
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, open a terminal in a project you own and run the command below. The first run downloads KODA and its dependencies from PyPI. Scanning runs locally without an API key or model.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, open a terminal in a project you own and run the command below. The first run downloads KODA and its dependencies from PyPI. Scanning runs locally without an API key or model. Folder scans can include files ignored by Git.
 
 ```sh
-uvx --from koda-mcp-security==0.4.0 koda scan .
+uvx --from koda-mcp-security==0.4.0.post1 koda scan .
 ```
 
 For regular use, install both the CLI and the MCP server in an isolated environment.
 
 ```sh
-uv tool install koda-mcp-security==0.4.0
+uv tool install koda-mcp-security==0.4.0.post1
 koda --version
+koda-mcp-security --version
 ```
 
-If you already have a Python 3.10+ virtual environment, use `python -m pip install koda-mcp-security==0.4.0`. Local file access works on macOS and Linux. On Windows use WSL or the [Linux container](#docker). Git comparisons need Git and a checkout with its own `.git` directory.
+The [PyPI distribution](https://pypi.org/project/koda-mcp-security/0.4.0.post1/) `0.4.0.post1` corrects the description and links. Both commands report engine version `0.4.0`. Existing `0.4.0` installations can stay in place. The [GitHub release](https://github.com/jhny-kor/KODA-MCP/releases/tag/v0.4.0), Action, container and offline bundle still use `0.4.0`.
 
-To run directly from the GitHub tag, use `uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .`.
+If you already have a Python 3.10+ virtual environment, use `python -m pip install koda-mcp-security==0.4.0.post1`. Local file access works on macOS and Linux. On Windows use WSL or the [Linux container](#docker). Git comparisons need Git and a checkout with its own `.git` directory.
+
+To run directly from the GitHub release tag, use `uvx --from git+https://github.com/jhny-kor/KODA-MCP.git@v0.4.0 koda scan .`.
 
 ## Connect an MCP client
 
 With uv installed, choose the command for your client. Codex adds the server to your user settings. Claude Code keeps it private to you in the current project.
 
 ```sh
-codex mcp add koda -- uvx koda-mcp-security@0.4.0
+codex mcp add koda -- uvx koda-mcp-security@0.4.0.post1
 ```
 
 ```sh
-claude mcp add --scope local --transport stdio koda -- uvx koda-mcp-security@0.4.0
+claude mcp add --scope local --transport stdio koda -- uvx koda-mcp-security@0.4.0.post1
 ```
 
 If you prefer configuration files, merge just the `koda` entry from the example. Claude Code asks for approval before starting a server from a shared `.mcp.json`.
@@ -50,7 +53,7 @@ If you prefer configuration files, merge just the `koda` entry from the example.
 If already installed, set the command to `koda-mcp-security` with no arguments. The process waits for MCP messages on stdin. It opens no port. The default five tools work on information provided by your client.
 
 - Check paths and limits with `koda_preflight` and look up criteria with `koda_get_security_guidance`.
-- Review complete text files with `koda_scan_changed_files`. Supply up to 20 target and reference files, 512 KiB per file and 5 MiB in total.
+- Review complete text files with `koda_scan_changed_files`. Send at least one target. The combined limit is 20 target and reference files, 512 KiB per file and 5 MiB in total.
 - Rescan two versions with `koda_compare_changed_files` or `koda_generate_security_report`. The 5 MiB limit spans both snapshots. HTML produces linked summary and detail documents. [See an example](https://jhny-kor.github.io/KODA-MCP/report-detail.html).
 
 Try asking your assistant to **review the supplied app.py with KODA, compare the edited version, and explain anything it could not evaluate**.
@@ -100,14 +103,14 @@ Copy [the PR workflow](examples/github-actions/koda.yml) into `.github/workflows
 
 Use [the Action reference](docs/PUBLISHING.md) to change thresholds, export HTML or customize the comparison. Uploading to code scanning is a separate step. Do not mix partial PR results with full scans under the same SARIF category.
 
-## Open WebUI 연결
+## Open WebUI in an offline network
 
-Keep using the [Linux amd64 offline bundle](docs/AIRGAP-QUICKSTART.ko.md). The service listens at `http://koda-mcp:8766/mcp` on a private Docker network, or `https://<KODA_FQDN>/mcp` through your proxy. The local image and PyPI package are unnecessary inside the air gap.
+Follow the [Linux amd64 installation guide](docs/AIRGAP-QUICKSTART.ko.md) with the [offline bundle and checksum](https://github.com/jhny-kor/KODA-MCP/releases/tag/v0.4.0). The service listens at `http://koda-mcp:8766/mcp` on a private Docker network, or `https://<KODA_FQDN>/mcp` through your proxy. The bundle includes the HTTP server and its dependencies. No public registry or package index is needed inside the air gap.
 
-HTTP adds `koda_scan_uploaded_archive` to the five shared tools. It retrieves the signed-in user's own upload from the configured Open WebUI. Shared KODA service tokens cannot retrieve uploads. Check [authentication and upload requirements](examples/open-webui/README.md).
+HTTP adds `koda_scan_uploaded_archive` to the five shared tools. To inspect an upload, configure Open WebUI identity verification and pass the file ID with the uploader's session or API key. Shared KODA service tokens cannot retrieve uploads. Check [authentication and upload requirements](examples/open-webui/README.md). The [request diagram](docs/koda-mcp-flow.png) shows the separate path for submitted text files.
 
 ## Development
 
 Install the package in a virtual environment with `python -m pip install -e .`, then run `python -m unittest discover -s tests -p 'test_*.py'`. Regenerate only the synthetic example with `python scripts/render_example.py`.
 
-[API contract](SPEC.md) · [Release guide](docs/PUBLISHING.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+[API contract](SPEC.md) · [Release notes](docs/RELEASE-0.4.0.ko.md) · [Publishing guide](docs/PUBLISHING.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

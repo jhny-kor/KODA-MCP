@@ -2,7 +2,7 @@
   "schema_version": 2,
   "diagram_type": "workflow",
   "meta": {
-    "title": "KODA-MCP 요청 처리 흐름",
+    "title": "KODA-MCP 변경 파일 검사 흐름",
     "output": "docs/koda-mcp-flow.html",
     "quality_profile": "showcase",
     "legend": {
@@ -18,6 +18,11 @@
           "label": "클라이언트"
         }
       }
+    },
+    "locale": "ko",
+    "repository": {
+      "url": "https://github.com/jhny-kor/KODA-MCP",
+      "revision": "e9a1062de6998cfb34cd2b9a4c82dcb706ae4a88"
     }
   },
   "lanes": [
@@ -86,18 +91,44 @@
       "lane": "client",
       "col": 0,
       "type": "external",
-      "label": "변경 파일 전송",
+      "label": "파일 전송",
       "sublabel": "Open WebUI",
-      "width": 150
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 728,
+          "end_line": 737
+        },
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 863,
+          "end_line": 875
+        }
+      ],
+      "detail": "Open WebUI가 /mcp로 koda_scan_changed_files를 호출합니다. 이 경로는 변경 파일의 전체 텍스트를 받습니다. 첨부 압축 파일은 다른 도구로 검사합니다."
     },
     {
       "id": "result",
       "lane": "client",
       "col": 5,
       "type": "external",
-      "label": "findings 수신",
-      "sublabel": "기준 · 줄 · 권고",
-      "width": 150
+      "label": "결과 확인",
+      "sublabel": "탐지 · 누락 범위",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 728,
+          "end_line": 737
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 820,
+          "end_line": 831
+        }
+      ],
+      "detail": "완료한 검사도 범위가 부분적입니다. coverage_gaps와 findings_truncated를 함께 확인하세요. detail=summary이면 요약을 받습니다."
     },
     {
       "id": "auth",
@@ -106,8 +137,21 @@
       "type": "security",
       "label": "Bearer 인증",
       "sublabel": "Host · Origin 확인",
-      "tag": "digest 비교",
-      "width": 150
+      "tag": "토큰 · 세션",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 541,
+          "end_line": 579
+        },
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 339,
+          "end_line": 359
+        }
+      ],
+      "detail": "Host를 확인한 다음 KODA 서비스 토큰을 검사합니다. Open WebUI 연동이 켜져 있으면 사용자 세션이나 API 키도 검증할 수 있습니다. Origin이 있으면 허용 목록과 대조합니다."
     },
     {
       "id": "validate",
@@ -115,8 +159,26 @@
       "col": 2,
       "type": "backend",
       "label": "입력 검증",
-      "sublabel": "20파일 · 5MB · 확장자",
-      "width": 150
+      "sublabel": "최대 20개 · 5 MiB",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 63,
+          "end_line": 64
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 357,
+          "end_line": 383
+        },
+        {
+          "path": "src/koda_mcp/_worker.py",
+          "line": 25,
+          "end_line": 25
+        }
+      ],
+      "detail": "검사 대상과 참고 파일을 합쳐 20개, UTF-8 기준 파일당 512 KiB, 전체 5 MiB까지 허용합니다. 상대 경로와 확장자도 확인합니다."
     },
     {
       "id": "stage",
@@ -124,17 +186,48 @@
       "col": 3,
       "type": "backend",
       "label": "임시 트리 기록",
-      "sublabel": "0700 · 심볼릭 링크 차단",
-      "width": 150
+      "sublabel": "권한 0700 · 경로 확인",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 469,
+          "end_line": 490
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 683,
+          "end_line": 696
+        }
+      ],
+      "detail": "검사 자리를 확보하면 요청마다 임시 디렉터리를 만들고 경로 이탈과 심볼릭 링크를 확인합니다."
     },
     {
       "id": "respond",
       "lane": "server",
       "col": 5,
       "type": "backend",
-      "label": "응답 · 정리",
+      "label": "정리 후 응답",
       "sublabel": "임시 파일 삭제",
-      "width": 150
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 782,
+          "end_line": 830
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 857,
+          "end_line": 863
+        },
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 728,
+          "end_line": 737
+        }
+      ],
+      "detail": "워커 결과와 검사 범위를 확인하고 임시 디렉터리를 삭제합니다. 정리에 실패하면 서버를 종료합니다."
     },
     {
       "id": "template",
@@ -144,7 +237,25 @@
       "label": "상주 템플릿",
       "sublabel": "설정 로드 전 확보",
       "tag": "forkserver",
-      "width": 150
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 863,
+          "end_line": 867
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 411,
+          "end_line": 425
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 70,
+          "end_line": 78
+        }
+      ],
+      "detail": "Linux의 forkserver 경로에서는 서버 시작 시 인증 설정을 읽기 전에 템플릿을 만듭니다. forkserver를 지원하지 않는 환경에서는 spawn을 사용합니다."
     },
     {
       "id": "scan",
@@ -152,35 +263,92 @@
       "col": 4,
       "type": "backend",
       "label": "KODA 규칙 검사",
-      "sublabel": "비밀값 마스킹 포함",
-      "width": 150
+      "sublabel": "알려진 비밀값 가림",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/_worker.py",
+          "line": 211,
+          "end_line": 266
+        },
+        {
+          "path": "src/koda_mcp/_worker.py",
+          "line": 101,
+          "end_line": 117
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 726,
+          "end_line": 743
+        }
+      ],
+      "detail": "워커가 검사 대상에 규칙을 적용하고 선택한 기준에 맞는 결과를 만듭니다. 참고 파일은 형제 파일 점검에만 사용하고 개별 검사에서 제외합니다."
     },
     {
       "id": "denied",
       "lane": "stop",
       "col": 1,
       "type": "security",
-      "label": "인증 거절",
-      "sublabel": "401 · 421 · 403",
-      "width": 150
+      "label": "요청 거부",
+      "sublabel": "401 · 403 · 421",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 541,
+          "end_line": 579
+        }
+      ],
+      "detail": "인증 실패는 401, 허용하지 않은 Origin은 403, Host 불일치는 421입니다. Open WebUI 인증 서비스를 사용할 수 없으면 503을 반환합니다."
     },
     {
       "id": "rejected",
       "lane": "stop",
       "col": 2,
-      "type": "backend",
+      "type": "security",
       "label": "입력 거절",
-      "sublabel": "한도 초과 · 금지 확장자",
-      "width": 150
+      "sublabel": "한도 초과 · 경로 오류",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 357,
+          "end_line": 383
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 661,
+          "end_line": 676
+        }
+      ],
+      "detail": "파일 집합을 거부하면 rejected와 not_evaluated를 반환하며 임시 파일을 만들지 않습니다."
     },
     {
       "id": "busy",
       "lane": "stop",
       "col": 3,
-      "type": "backend",
-      "label": "동시 요청 거절",
-      "sublabel": "단일 실행 락",
-      "width": 150
+      "type": "security",
+      "label": "검사 대기 종료",
+      "sublabel": "대기열 포화 · 2초 초과",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 137,
+          "end_line": 150
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 154,
+          "end_line": 178
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 682,
+          "end_line": 696
+        }
+      ],
+      "detail": "동시에 1~4건을 검사합니다. 자리가 없으면 최대 4건이 각각 2초까지 기다립니다. 대기열이 가득 차거나 시간 내에 자리가 나지 않으면 busy를 반환합니다."
     },
     {
       "id": "timeout",
@@ -188,8 +356,26 @@
       "col": 4,
       "type": "security",
       "label": "시간 초과",
-      "sublabel": "60초 · 워커 강제 종료",
-      "width": 150
+      "sublabel": "60초 · 워커 종료",
+      "width": 150,
+      "sources": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 70,
+          "end_line": 70
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 740,
+          "end_line": 755
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 627,
+          "end_line": 635
+        }
+      ],
+      "detail": "워커를 60초 기다린 뒤에도 실행 중이면 중단하고 timed_out과 not_evaluated를 반환합니다."
     }
   ],
   "edges": [
@@ -197,64 +383,157 @@
       "id": "e-request-auth",
       "from": "request",
       "to": "auth",
-      "label": "HTTPS",
-      "variant": "emphasis"
+      "label": "HTTP(S)",
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 541,
+          "end_line": 579
+        },
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 863,
+          "end_line": 875
+        }
+      ]
     },
     {
       "id": "e-auth-validate",
       "from": "auth",
       "to": "validate",
-      "variant": "emphasis"
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 728,
+          "end_line": 737
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 661,
+          "end_line": 676
+        }
+      ]
     },
     {
       "id": "e-validate-stage",
       "from": "validate",
       "to": "stage",
-      "label": "락 획득",
-      "variant": "emphasis"
+      "label": "자리 확보",
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 682,
+          "end_line": 696
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 723,
+          "end_line": 731
+        }
+      ]
     },
     {
       "id": "e-stage-scan",
       "from": "stage",
       "to": "scan",
       "variant": "emphasis",
-      "label": "fork"
+      "label": "워커 시작",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 727,
+          "end_line": 743
+        }
+      ]
     },
     {
       "id": "e-template-scan",
       "from": "template",
       "to": "scan",
-      "label": "스냅샷 복제",
+      "label": "fork",
       "variant": "security",
-      "role": "branch"
+      "role": "branch",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 411,
+          "end_line": 425
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 732,
+          "end_line": 743
+        }
+      ]
     },
     {
       "id": "e-scan-respond",
       "from": "scan",
       "to": "respond",
-      "label": "findings",
+      "label": "검사 결과",
       "variant": "emphasis",
-      "role": "return"
+      "role": "return",
+      "citations": [
+        {
+          "path": "src/koda_mcp/_worker.py",
+          "line": 250,
+          "end_line": 266
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 752,
+          "end_line": 761
+        }
+      ]
     },
     {
       "id": "e-respond-result",
       "from": "respond",
       "to": "result",
-      "variant": "emphasis"
+      "variant": "emphasis",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 857,
+          "end_line": 863
+        },
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 728,
+          "end_line": 737
+        }
+      ]
     },
     {
       "id": "e-auth-denied",
       "from": "auth",
       "to": "denied",
       "variant": "security",
-      "role": "error"
+      "role": "error",
+      "citations": [
+        {
+          "path": "src/koda_mcp/server.py",
+          "line": 541,
+          "end_line": 579
+        }
+      ]
     },
     {
       "id": "e-validate-rejected",
       "from": "validate",
       "to": "rejected",
       "variant": "security",
-      "role": "error"
+      "role": "error",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 661,
+          "end_line": 676
+        }
+      ]
     },
     {
       "id": "e-validate-busy",
@@ -262,31 +541,50 @@
       "to": "busy",
       "variant": "security",
       "role": "error",
-      "label": "락 사용 중"
+      "label": "자리 없음",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 154,
+          "end_line": 178
+        },
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 682,
+          "end_line": 696
+        }
+      ]
     },
     {
       "id": "e-scan-timeout",
       "from": "scan",
       "to": "timeout",
       "variant": "security",
-      "role": "error"
+      "role": "error",
+      "citations": [
+        {
+          "path": "src/koda_mcp/scan_service.py",
+          "line": 740,
+          "end_line": 755
+        }
+      ]
     }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "격리 설계",
+      "title": "Linux 서버의 격리 방식",
       "items": [
-        "검사는 항상 별도 프로세스에서 수행되어 서버 본체를 보호합니다",
-        "템플릿은 인증 설정을 읽기 전에 확보되어 토큰이 워커로 넘어가지 않습니다"
+        "서버가 인증 설정을 읽기 전에 워커 템플릿을 준비합니다.",
+        "검사마다 별도 프로세스를 시작하고 종료 후 임시 파일을 지웁니다."
       ]
     },
     {
       "dot": "rose",
-      "title": "자문 전용",
+      "title": "검사 범위",
       "items": [
-        "클라이언트가 보낸 파일만 검사하며 저장소나 런타임은 읽지 않습니다",
-        "부분 검사 결과이며 합격 판정이 아닙니다. 비밀값은 <redacted>로 대체됩니다"
+        "koda_scan_changed_files는 제출한 텍스트만 검사합니다.",
+        "탐지 결과와 함께 검사에서 빠진 파일과 항목을 확인하세요."
       ]
     }
   ]

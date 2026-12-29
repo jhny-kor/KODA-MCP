@@ -20,6 +20,7 @@ USER_KEY = "sk-" + "a1" * 16
 ADMIN_KEY = "sk-" + "b2" * 16
 PENDING_KEY = "sk-" + "c3" * 16
 REDIRECT_KEY = "sk-" + "d4" * 16
+GARBLED_KEY = "sk-" + "f6" * 16
 # Shaped like an Open WebUI login session (HS256 JWT) forwarded by "Session" auth.
 SESSION = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InVzZXItMSJ9." + "s1" * 22
 EXPIRED_SESSION = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InVzZXItOSJ9." + "x9" * 22
@@ -43,6 +44,10 @@ class _FakeOpenWebUI(BaseHTTPRequestHandler):
         key = self.headers.get("Authorization", "").removeprefix("Bearer ")
         type(self).seen.append((self.path, key))
         user = self.users.get(key)
+        if key == GARBLED_KEY:
+            self.close_connection = True
+            self.wfile.write(b"NOT-HTTP garbage\r\n\r\n")
+            return
         if key == REDIRECT_KEY:
             self.send_response(307)
             self.send_header("Location", "/elsewhere")
@@ -216,25 +221,9 @@ class OpenWebUIKeyTests(unittest.TestCase):
         self.assertEqual((status, json.loads(body)), (503, {"error": "identity_provider_unavailable"}))
 
     def test_garbled_http_answer_fails_closed_with_503(self) -> None:
-        import socket
-
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(4)
-
-        def garble() -> None:
-            for _ in range(2):
-                connection, _ = listener.accept()
-                connection.recv(4096)
-                connection.sendall(b"NOT-HTTP garbage\r\n\r\n")
-                connection.close()
-
-        threading.Thread(target=garble, daemon=True).start()
-        path = self._config({"url": f"http://127.0.0.1:{listener.getsockname()[1]}", "allowed_roles": ["user"]}, "garbled.json")
-        try:
-            self.assertEqual(self._list(self._app(path), USER_KEY)[0], 503)
-        finally:
-            listener.close()
+        status, body, _ = self._list(self._app(self.config_path), GARBLED_KEY)
+        self.assertEqual((status, json.loads(body)), (503, {"error": "identity_provider_unavailable"}))
+        self.assertEqual(_FakeOpenWebUI.seen, [("/api/v1/auths/", GARBLED_KEY)])
 
     def test_lookups_beyond_the_waiting_limit_are_refused(self) -> None:
         from koda_mcp.server import IdentityProviderUnavailable, OpenWebUIKeyVerifier, OpenWebUIKeyConfig

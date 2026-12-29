@@ -63,10 +63,12 @@ h3 { font-size: 1.82rem; font-weight: 780; letter-spacing: -.012em; margin: 1.6r
 .review code { font-size: .93em; color: #24262b }
 .refs { color: var(--muted); font-size: 1.35rem; padding-top: 1.4rem; margin-top: auto; padding-bottom: 1.1rem }
 .note { color: var(--muted); font-size: 1.3rem; margin: 1.25rem 0 2.4rem }
-footer { min-height: 5.55rem; padding: .88rem 1.85rem; gap: 2.2rem; font-size: 1.5rem; border-color: var(--line); flex-wrap: wrap }
+footer { min-height: 5.55rem; padding: .88rem 1.4rem; gap: 1.15rem; font-size: 1.5rem; border-color: var(--line); flex-wrap: wrap }
 footer strong { font-size: 1.65rem; font-weight: 780 }
 #guide { margin-left: auto; color: var(--green); text-decoration: underline; text-underline-offset: .17em; font-weight: 730 }
-#copy { background: #f0f1f3; padding: .76rem 1.1rem; gap: 2rem; border-radius: .7rem; font-size: 1.4rem }
+#copy { background: #f0f1f3; padding: .76rem 1.1rem; gap: 1.25rem; border-radius: .7rem; font-size: 1.22rem }
+#copy code { text-align: left }
+#copy code span { white-space: nowrap }
 #copy:hover { background: #e6eceb }
 #copy svg { color: #393d45 }
 #notice { font-size: 1.12rem; color: var(--green) }
@@ -79,7 +81,7 @@ footer strong { font-size: 1.65rem; font-weight: 780 }
   .editor { font-size: 1.45rem }
   .refs { font-size: 1.1rem }
 }
-@media(max-width: 960px) {
+@media(max-width: 1024px) {
   footer { gap: 1.2rem }
   #copy { order: 2; width: 100%; justify-content: space-between; gap: .4rem }
   #notice { order: 3 }

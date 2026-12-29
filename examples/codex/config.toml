@@ -1,5 +1,5 @@
 [mcp_servers.koda]
 command = "uvx"
-args = ["koda-mcp-security@0.4.0"]
+args = ["koda-mcp-security@0.4.0.post1"]
 startup_timeout_sec = 60
 tool_timeout_sec = 180

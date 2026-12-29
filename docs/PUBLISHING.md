@@ -97,7 +97,7 @@ The PyPI distribution `0.4.0.post1` updates the package description and links fo
 
 For a [post-release](https://packaging.python.org/en/latest/specifications/version-specifiers/#post-releases), keep the base version in `pyproject.toml` and `src/koda_mcp/__init__.py`. Review the description, push an annotated `v<base>.post<N>` tag on the exact `main` commit, then dispatch only the PyPI workflow with the positive integer `post` input. For example, `gh workflow run publish-pypi.yml --ref main -f post=1` selects `0.4.0.post1` when the base is `0.4.0`. Each version can be published once.
 
-[The release check](../.github/release.py) requires the base tag in the commit history and rejects changes to runtime sources, packaging settings outside the description and links, locked requirements or license files. The build sets the distribution version in its temporary checkout. Compare the published wheel and source archive with the workflow artifacts, then compare their runtime files, entry points and dependencies with the original release. Update client pins, release notes and the Pages example after the new version is available.
+[The release check](https://github.com/jhny-kor/KODA-MCP/blob/main/.github/release.py) requires the base tag in the commit history and rejects changes to runtime sources, packaging settings outside the description and links, locked requirements or license files. The build sets the distribution version in its temporary checkout. Compare the published wheel and source archive with the workflow artifacts, then compare their runtime files, entry points and dependencies with the original release. Update client pins, release notes and the Pages example after the new version is available.
 
 ### Verify the public channels
 

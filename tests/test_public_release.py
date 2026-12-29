@@ -1,4 +1,4 @@
-"""Exercise the public action without network access or a GitHub token."""
+"""Check public examples, the action and release gates without network access or a GitHub token."""
 from __future__ import annotations
 
 import json
@@ -29,6 +29,30 @@ class PublicationTests(unittest.TestCase):
             prefix = "https://github.com/jhny-kor/KODA-MCP/blob/main/"
             if url.startswith(prefix):
                 self.assertTrue((ROOT / url.removeprefix(prefix).split("#")[0]).is_file(), url)
+
+    def test_install_examples_agree_on_distribution_and_engine(self):
+        project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        engine = re.search(r'^version = "([^"]+)"$', project, re.MULTILINE)[1]
+        description = (ROOT / "docs/PYPI.md").read_text(encoding="utf-8")
+        distribution = re.search(r"uvx --from koda-mcp-security==([\w.]+) koda scan \.", description)[1]
+        self.assertRegex(distribution, rf"^{re.escape(engine)}(?:\.post[1-9][0-9]*)?$")
+        package = f"koda-mcp-security=={distribution}"
+        server = f"koda-mcp-security@{distribution}"
+        for file in ("README.md", "README.ko.md", "docs/PYPI.md"):
+            guide = (ROOT / file).read_text(encoding="utf-8")
+            self.assertIn(f"uvx --from {package} koda scan .", guide, file)
+            self.assertIn(f"python -m pip install {package}", guide, file)
+            self.assertIn(f"uvx {server}", guide, file)
+            if file.startswith("README"):
+                self.assertIn(f"ghcr.io/jhny-kor/koda-mcp:{engine} ", guide, file)
+        demo = (ROOT / "site/index.html").read_text(encoding="utf-8")
+        command = re.search(r'<button id="copy"[^>]*>\s*<code>(.*?)</code>', demo, re.DOTALL)[1]
+        self.assertEqual(re.sub(r"<[^>]+>", "", command), f"uvx --from {package} koda scan .")
+        for file in ("codex/config.toml", "claude-code/mcp.json", "cursor/mcp.json", "vscode/mcp.json"):
+            config = (ROOT / "examples" / file).read_text(encoding="utf-8")
+            self.assertIn(f'["{server}"]', config, file)
+        action = (ROOT / "examples/github-actions/koda.yml").read_text(encoding="utf-8")
+        self.assertIn(f"uses: jhny-kor/KODA-MCP@v{engine}\n", action)
 
     def test_external_actions_are_immutable_and_publishing_is_explicit(self):
         files = list((ROOT / ".github/workflows").glob("*.yml"))
