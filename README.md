@@ -1,6 +1,6 @@
 # KODA Security MCP
 
-[한국어](README.ko.md) · [Interactive example](https://jhny-kor.github.io/KODA-MCP/) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [Releases](https://github.com/jhny-kor/KODA-MCP/releases) · [Offline installation](docs/AIRGAP-QUICKSTART.ko.md)
+[한국어](README.ko.md) · [Interactive example](https://jhny-kor.github.io/KODA-MCP/) · [GitHub Marketplace](https://github.com/marketplace/actions/koda-security-review) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [Releases](https://github.com/jhny-kor/KODA-MCP/releases) · [Offline installation](docs/AIRGAP-QUICKSTART.ko.md)
 
 Review code locally, compare changes, and generate security reports from an MCP client, a terminal or a pull request. The same engine powers the authenticated Open WebUI service for offline networks.
 
@@ -98,6 +98,8 @@ docker run --rm --read-only --tmpfs /tmp --network none \
 ```
 
 ## GitHub Actions
+
+To copy the installation snippet, open the Marketplace listing and select **Use latest version**.
 
 Copy [the PR workflow](examples/github-actions/koda.yml) into `.github/workflows/koda.yml`. It checks out history without persisting credentials, compares the PR checkout to the base SHA, writes a Markdown job summary and saves SARIF as an artifact. Findings are advisory by default. Review errors still fail the step. Pin the KODA release to a reviewed commit SHA when required.
 

@@ -1,6 +1,6 @@
 # KODA Security MCP
 
-[English](README.md) · [설치 없이 예제 보기](https://jhny-kor.github.io/KODA-MCP/#ko) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [릴리스](https://github.com/jhny-kor/KODA-MCP/releases) · [폐쇄망 빠른 설치](docs/AIRGAP-QUICKSTART.ko.md)
+[English](README.md) · [설치 없이 예제 보기](https://jhny-kor.github.io/KODA-MCP/#ko) · [GitHub Marketplace](https://github.com/marketplace/actions/koda-security-review) · [PyPI](https://pypi.org/project/koda-mcp-security/) · [릴리스](https://github.com/jhny-kor/KODA-MCP/releases) · [폐쇄망 빠른 설치](docs/AIRGAP-QUICKSTART.ko.md)
 
 내 프로젝트의 코드를 검사하고 수정 전후를 비교해 보안 보고서를 만듭니다. AI 개발 도구, 터미널, GitHub PR과 폐쇄망 Open WebUI에서 같은 검사 엔진을 사용합니다.
 
@@ -89,6 +89,8 @@ koda scan . --standard all --format sarif --output results.sarif
 | `0` | 기본값 `--fail-on never`에서는 발견사항이 있어도 정상 종료합니다. 변경 없음도 포함합니다. 비교 대상이 제외 폴더나 미지원 형식뿐이면 `outside_review_scope`와 미평가 상태를 표시하고 기본값에서 0을 반환합니다. |
 | `1` | `--fail-on high`처럼 지정한 심각도 이상의 현재 발견사항이 있습니다. 비교에서는 잔존 항목도 포함하고 `unverified`는 제외합니다. |
 | `2` | 잘못된 입력, 평가 실패 또는 출력 오류입니다. 심각도 기준을 지정한 경우 범위 밖 변경만 있는 비교나 기준에 해당하는 발견 없이 중단된 검사도 2를 반환합니다. |
+
+Marketplace 페이지에서 **Use latest version**을 누르면 설치용 YAML을 복사할 수 있습니다.
 
 PR 검사는 [예제 워크플로](examples/github-actions/koda.yml)를 `.github/workflows/koda.yml`에 복사하세요. 예제는 `jhny-kor/KODA-MCP@v0.4.0`으로 PR 기준 커밋과 체크아웃한 파일을 비교합니다. 작업 요약에 Markdown을 표시하고 SARIF를 아티팩트로 보관합니다. GitHub 코드 검사 화면으로 전송하려면 별도 단계가 필요합니다. 기준 커밋이 로컬에 있도록 예제의 `fetch-depth: 0`을 유지하세요. 자세한 옵션은 [배포 및 Action 설정](docs/PUBLISHING.md)을 참고하세요.
 

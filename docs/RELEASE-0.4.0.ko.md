@@ -1,6 +1,6 @@
 # KODA MCP 0.4.0 릴리스 안내
 
-[로컬 설치 및 사용](../README.ko.md) · [폐쇄망 설치](AIRGAP-QUICKSTART.ko.md) · [배포 절차](PUBLISHING.md)
+[로컬 설치 및 사용](../README.ko.md) · [폐쇄망 설치](AIRGAP-QUICKSTART.ko.md) · [GitHub Marketplace](https://github.com/marketplace/actions/koda-security-review) · [배포 절차](PUBLISHING.md)
 
 ## 배포 경로별 버전
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | PyPI에서 `0.4.0.post1` 설치 후 `python -m pip show koda-mcp-security` | `0.4.0.post1` |
 | `koda --version`, `koda-mcp-security --version`, 검사 결과의 `engine.mcp_server_version` | `0.4.0` |
-| [GitHub 릴리스](https://github.com/jhny-kor/KODA-MCP/releases/tag/v0.4.0)와 GitHub Action | `v0.4.0` · `jhny-kor/KODA-MCP@v0.4.0` |
+| [GitHub 릴리스](https://github.com/jhny-kor/KODA-MCP/releases/tag/v0.4.0)와 [GitHub Action](https://github.com/marketplace/actions/koda-security-review) | `v0.4.0` · `jhny-kor/KODA-MCP@v0.4.0` |
 | 공개용 GHCR 이미지 | `ghcr.io/jhny-kor/koda-mcp:0.4.0` |
 | 폐쇄망 Linux amd64 번들 | `koda-mcp-security-0.4.0-linux-amd64.tar.gz`와 `koda-mcp-security-0.4.0-linux-amd64.tar.gz.sha256` |
 
